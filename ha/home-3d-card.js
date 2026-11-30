@@ -33,7 +33,7 @@
  *                          #   Para editar el panel en ese dispositivo, añade ?editar a la dirección.
  * Tocar la pastilla del tiempo (abajo a la izquierda) prueba los efectos aunque no esté lloviendo.
  */
-const VERSION = '0.8.0';
+const VERSION = '0.9.0';
 
 class Home3dCard extends HTMLElement {
   setConfig(config) {
@@ -90,7 +90,7 @@ class Home3dCard extends HTMLElement {
                                 width: max(100%, calc((100dvh - var(--cabecera)) * var(--ar))); }
         .escena img { position: absolute; inset: 0; width: 100%; height: 100%; display: block;
                       user-select: none; -webkit-user-drag: none; pointer-events: none; }
-        .luz { mix-blend-mode: plus-lighter; transition: opacity .4s; }
+        canvas.luces { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; mix-blend-mode: plus-lighter; }
         .sol, .noche { transition: opacity 1.5s; }
         .tinte { position: absolute; inset: 0; pointer-events: none; mix-blend-mode: soft-light; transition: opacity 2s, background 2s; }
         svg { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -163,14 +163,19 @@ class Home3dCard extends HTMLElement {
     this._solA = this._img('sol'); this._solB = this._img('sol');
     this._noche = this._img('noche'); this._noche.src = this._path + 'noche.jpg';
     this._tinte = document.createElement('div'); this._tinte.className = 'tinte'; this._escena.appendChild(this._tinte);
-    this._capaLuces = document.createElement('div'); this._escena.appendChild(this._capaLuces);
+    // Todas las luces en UN canvas (sumadas con 'lighter'): con una <img> filtrada y fundida por luz, la tablet
+    // (GPU modesta) se quedaba sin memoria gráfica y dejaba capas en negro.
+    this._cvLuces = document.createElement('canvas'); this._cvLuces.className = 'luces';
+    const fz = Math.min(1, 1280 / w);
+    this._cvLuces.width = Math.round(w * fz); this._cvLuces.height = Math.round(h * fz);
+    this._escena.appendChild(this._cvLuces);
     this._dibujoAparatos = this._listaAparatos.length ? new Aparatos(this._escena, this._listaAparatos, this._indice.camara) : null;
     if (this._config.effects) {
       this._clima = new Clima(this._escena, this._indice);
       this._pastilla = document.createElement('button'); this._pastilla.className = 'tiempo';
       this._pastilla.addEventListener('click', (ev) => { ev.stopPropagation(); this._siguienteDemo(); });
     }
-    this._luces = {};  // entidad → <img>, solo mientras está encendida (las imágenes ocultas también gastan memoria)
+    this._luces = {};  // entidad → { img, alfa, objetivo, filtro }, solo mientras está encendida o apagándose
     if (this._config.rooms) this._montarZonas();
     if (this._config.icons) this._montarIconos();
     this._montarTemperaturas();
@@ -387,6 +392,11 @@ class Home3dCard extends HTMLElement {
     // noche: del todo por debajo de -6° (fin del crepúsculo civil), nada por encima de 5°
     const noche = Math.min(1, Math.max(0, (5 - el) / 11));
     this._noche.style.opacity = noche; this._nocheF = noche;
+    // de noche cerrada las imágenes de sol no se ven: fuera (menos capas para la GPU de la tablet)
+    clearTimeout(this._tSol);
+    if (noche >= 1) this._tSol = setTimeout(() => { if (this._nocheF >= 1) this._solA.style.display = this._solB.style.display = 'none'; }, 1700);
+    else this._solA.style.display = this._solB.style.display = '';
+    this._noche.style.display = noche <= 0 ? 'none' : '';
     // día: las dos posiciones de sol renderizadas más cercanas, fundidas según la distancia
     const elc = Math.max(5, el);
     const dist = (p) => {
@@ -408,23 +418,55 @@ class Home3dCard extends HTMLElement {
       const s = this._hass.states[l.entidad];
       const on = s && s.state === 'on';
       if (this._iconos && this._iconos[l.entidad]) this._iconos[l.entidad].classList.toggle('on', !!on);
-      let img = this._luces[l.entidad];
-      if (!on) {  // se apaga con un fundido y luego se quita (las imágenes ocultas también gastan memoria)
-        if (img) { img.style.opacity = 0; delete this._luces[l.entidad]; setTimeout(() => img.remove(), 450); }
-        continue;
-      }
-      let nueva = false;
-      if (!img) {
-        img = document.createElement('img'); img.className = 'luz'; img.alt = ''; img.style.opacity = 0; nueva = true;
-        img.src = this._path + l.archivo; this._capaLuces.appendChild(img); this._luces[l.entidad] = img;
+      let c = this._luces[l.entidad];
+      if (!on) { if (c) c.objetivo = 0; continue; }  // se apaga con un fundido y luego se suelta la imagen
+      if (!c) {
+        const img = new Image(); img.decoding = 'async';
+        c = this._luces[l.entidad] = { img, alfa: 0, objetivo: 0, filtro: '' };
+        img.onload = () => this._animarLuces();
+        img.src = this._path + l.archivo;
       }
       const bri = s.attributes.brightness != null ? s.attributes.brightness / 255 : 1;
-      const objetivo = (0.2 + 0.8 * bri).toFixed(2);
-      if (nueva) requestAnimationFrame(() => requestAnimationFrame(() => { img.style.opacity = objetivo; }));
-      else img.style.opacity = objetivo;
+      c.objetivo = 0.2 + 0.8 * bri;
       // render a 2700 K: con luz más fría se le quita saturación (más blanca)
-      img.style.filter = Home3dCard._tono(s.attributes.color_temp_kelvin);
+      c.filtro = Home3dCard._tono(s.attributes.color_temp_kelvin);
     }
+    this._animarLuces();
+  }
+
+  // Funde cada luz hacia su brillo objetivo (0,4 s) y redibuja el canvas solo mientras algo cambia.
+  _animarLuces() {
+    if (this._rafLuces) return;
+    let antes = performance.now();
+    const paso = (t) => {
+      const dt = Math.min(0.1, (t - antes) / 1000); antes = t;
+      let moviendo = false;
+      for (const [e, c] of Object.entries(this._luces)) {
+        if (!c.img.complete || !c.img.naturalWidth) { moviendo = moviendo || c.objetivo > 0; continue; }
+        const d = c.objetivo - c.alfa, max = dt / 0.4;
+        c.alfa = Math.abs(d) <= max ? c.objetivo : c.alfa + Math.sign(d) * max;
+        if (c.alfa !== c.objetivo) moviendo = true;
+        if (c.objetivo === 0 && c.alfa === 0) delete this._luces[e];  // apagada del todo: suelta la imagen
+      }
+      this._dibujarLuces();
+      this._rafLuces = moviendo ? requestAnimationFrame(paso) : null;
+    };
+    this._rafLuces = requestAnimationFrame(paso);
+  }
+
+  _dibujarLuces() {
+    const cv = this._cvLuces; if (!cv) return;
+    const ctx = cv.getContext('2d');
+    ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1; ctx.filter = 'none';
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.globalCompositeOperation = 'lighter';
+    for (const c of Object.values(this._luces)) {
+      if (c.alfa <= 0.004 || !c.img.complete || !c.img.naturalWidth) continue;
+      ctx.globalAlpha = c.alfa;
+      ctx.filter = c.filtro || 'none';
+      ctx.drawImage(c.img, 0, 0, cv.width, cv.height);
+    }
+    ctx.filter = 'none'; ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
   }
 
   // Las capas están renderizadas a 2700 K: más frío → menos saturado (más blanco); más cálido → más ámbar.
@@ -491,6 +533,8 @@ class Home3dCard extends HTMLElement {
     else if (a.tipo === 'mesa') txt = on ? 'moviéndose' : 'en reposo';
     else if (a.tipo === 'aire') txt = on ? 'encendido' : 'en reposo';
     else if (a.tipo === 'enchufe') txt = on ? '' : 'apagado';
+    else if (a.tipo === 'nevera') txt = on ? 'motor en marcha' : 'motor parado';
+    else if (a.tipo === 'lavavajillas' || a.tipo === 'lavadora') txt = on ? 'lavando' : 'en reposo';
     else txt = on ? 'encendido' : 'apagado';
     if (w != null && (on || w >= 0.5)) txt = (txt ? txt + ' · ' : '') + `${Aparatos.vatios(w)} W`;
     const info = a.info || e;
@@ -1122,10 +1166,19 @@ class Energia {
       statistic_ids: ids, period: periodo, types: ['change'] }) : Promise.resolve({}));
     const teles = this.lista.filter((a) => a.tipo === 'tele' && this.ent(a)).map((a) => this.ent(a));
     const desdeHist = new Date(Math.min(+mes, +hoy - 10 * DIA));
-    const [horas, dias, hist] = await Promise.all([
+    // curva de potencia de la última semana: lavados (ciclos) y motor de la nevera
+    const curvas = [...new Set(this.lista.filter((a) => (a.ciclos || a.motor) && this.medido(a)).flatMap((a) => a.potencia))];
+    const [horas, dias, hist, curva] = await Promise.all([
       est(new Date(+hoy - 7 * DIA), 'hour'), est(new Date(+hoy - 366 * DIA), 'day'),
       teles.length ? hass.callWS({ type: 'history/history_during_period', start_time: desdeHist.toISOString(), entity_ids: teles,
-        minimal_response: true, no_attributes: true }).catch(() => ({})) : Promise.resolve({})]);
+        minimal_response: true, no_attributes: true }).catch(() => ({})) : Promise.resolve({}),
+      curvas.length ? hass.callWS({ type: 'history/history_during_period', start_time: new Date(Date.now() - 7 * DIA).toISOString(),
+        entity_ids: curvas, minimal_response: true, no_attributes: true }).catch(() => ({})) : Promise.resolve({})]);
+    this.curva = {};
+    for (const [e, v] of Object.entries(curva || {})) {
+      this.curva[e] = v.map((x) => ({ t: (x.lu ?? x.last_updated ?? x.last_changed) * (x.lu ? 1000 : 1), w: parseFloat(x.s ?? x.state) }))
+        .map((x) => ({ t: Number.isFinite(x.t) ? x.t : Date.parse(x.t), w: Number.isFinite(x.w) ? x.w : 0 })).filter((x) => Number.isFinite(x.t));
+    }
     const lista = (r, id) => (r[id] || []).map((x) => ({ t: +new Date(typeof x.start === 'number' ? x.start : Date.parse(x.start)), c: x.change || 0 }));
     this.horas = {}; this.dias = {};
     for (const id of ids) { this.horas[id] = lista(horas, id); this.dias[id] = lista(dias, id); }
@@ -1192,8 +1245,8 @@ class Energia {
     return (a.estimado_w || 0) * 8.76;
   }
 
-  // lo que la casa gasta siempre y no se mide: base_w menos lo mínimo habitual de cada aparato medido y lo estimado fijo
-  fondoW() {
+  // lo que gastan siempre los aparatos medidos (su mínimo habitual) más lo estimado fijo
+  baseMedidaW() {
     let medido = 0;
     for (const a of this.lista) {
       if (this.medido(a)) {
@@ -1203,7 +1256,40 @@ class Energia {
         if (v.length) medido += v[Math.floor(v.length * 0.2)] * 1000;
       } else if (a.tipo !== 'tele') medido += a.estimado_w || 0;
     }
-    return Math.max(0, this.cfg.base_w - medido);
+    return medido;
+  }
+
+  // lo que la casa gasta siempre y no se mide: base_w menos lo que ya se mide
+  fondoW() { return Math.max(0, this.cfg.base_w - this.baseMedidaW()); }
+
+  _curvaDe(a) { return (a.potencia || []).flatMap((e) => (this.curva && this.curva[e]) || []).sort((x, y) => x.t - y.t); }
+
+  // lavados de la última semana: tramos de más de `umbral` W separados por pausas de menos de `pausa_min`
+  ciclos(a) {
+    const c = { umbral: 15, pausa_min: 30, ...(a.ciclos || {}) }, pausa = c.pausa_min * 60e3, v = this._curvaDe(a), out = [];
+    let cur = null, pendiente = 0;
+    for (let i = 0; i < v.length; i++) {
+      const p = v[i], fin = i + 1 < v.length ? v[i + 1].t : Date.now(), wh = (p.w * Math.max(0, fin - p.t)) / HORA;
+      if (p.w > c.umbral) {
+        if (cur && p.t - cur.fin > pausa) { out.push(cur); cur = null; }
+        if (!cur) { cur = { inicio: p.t, fin, wh: 0 }; pendiente = 0; }
+        cur.wh += pendiente + wh; pendiente = 0; cur.fin = fin;
+      } else if (cur) pendiente += wh;  // la parte en reposo solo cuenta si el lavado sigue después
+    }
+    if (cur) { cur.enCurso = Date.now() - cur.fin < pausa; out.push(cur); }
+    return out.filter((x) => x.wh >= 20);  // un pico suelto (abrir la puerta, el piloto) no es un lavado
+  }
+
+  // motor de la nevera: parte del tiempo en marcha en las últimas `horas`
+  motor(a, horas = 24) {
+    const u = (a.motor && a.motor.umbral) || 20, desde = Date.now() - horas * HORA, v = this._curvaDe(a);
+    let on = 0, tot = 0;
+    for (let i = 0; i < v.length; i++) {
+      const ini = Math.max(v[i].t, desde), fin = Math.min(i + 1 < v.length ? v[i + 1].t : Date.now(), Date.now());
+      if (fin <= ini) continue;
+      tot += fin - ini; if (v[i].w > u) on += fin - ini;
+    }
+    return tot >= HORA ? { parte: on / tot, horas: tot / HORA } : null;
   }
 
   // filas de un periodo: hoy | mes | anio
@@ -1224,8 +1310,8 @@ class Energia {
     let totalKwh;
     if (this.cfg.total_energy && vista !== 'anio') totalKwh = this.kwhAparato({ potencia: ['x'], energia: [this.cfg.total_energy] }, desde, ahora);
     else totalKwh = (this.cfg.yearly_kwh / 8760) * horas;
-    filas.push({ id: 'fondo', nombre: 'Fondo sin medir', sub: `nevera, router y esperas (~${Math.round(fW)} W siempre)`, kwh: (fW * horas) / 1000, sinMedir: true });
-    filas.push({ id: 'resto', nombre: 'Resto sin medir', sub: vista === 'anio' ? 'cocina, lavadora, luces, horno…' : 'cocina, lavadora, luces… (estimado)',
+    filas.push({ id: 'fondo', nombre: 'Fondo sin medir', sub: `router, HA, NAS y esperas (~${Math.round(fW)} W siempre)`, kwh: (fW * horas) / 1000, sinMedir: true });
+    filas.push({ id: 'resto', nombre: 'Resto sin medir', sub: vista === 'anio' ? 'lavadora, horno, luces, cocina…' : 'lavadora, horno, luces… (estimado)',
       kwh: Math.max(0, totalKwh - conocido), sinMedir: true });
     // aparatos del mismo grupo (los dos monitores, los dos Echo) en una sola fila
     const juntas = [];
@@ -1284,7 +1370,8 @@ class Energia {
 }
 
 const COLORES = { dock: '#ffb547', tele: '#7aa7ff', aire: '#7fd6ff', monitor_izquierdo: '#c79bff', monitor_derecho: '#a98bff',
-  echo_dot: '#ff8fb1', echo_show: '#ff6f9a', sonos: '#c8e46a', mesa: '#9be3b4', fondo: '#8a8f98', resto: '#5d626b' };
+  echo_dot: '#ff8fb1', echo_show: '#ff6f9a', sonos: '#c8e46a', mesa: '#9be3b4', nevera: '#6fe0c8', lavavajillas: '#f59f7a',
+  fondo: '#8a8f98', resto: '#5d626b' };
 const color = (id, i = 0) => COLORES[id] || ['#ffd27a', '#6fe0c8', '#f59f7a', '#b0c4ff'][i % 4];
 
 /*
@@ -1296,7 +1383,7 @@ const color = (id, i = 0) => COLORES[id] || ['#ffd27a', '#6fe0c8', '#f59f7a', '#
  *   price: 0.215                       # €/kWh con impuestos
  *   fixed_day: 1.136                   # €/día fijo con impuestos (potencia, contador, bono social, seguro)
  *   yearly_kwh: 1970                   # consumo anual de la casa (facturas)
- *   base_w: 80                         # consumo de fondo de toda la casa (curva horaria de la distribuidora)
+ *   base_w: 140                        # consumo de fondo de toda la casa (curva horaria de la distribuidora, de madrugada)
  *   tariff: Iberdrola Plan Estable · 2.0TD · 4,6 kW
  *   billed: { 2025: 602.53 }           # facturado por año (texto bajo el total)
  *   bills: [{ month: 2026-10, kwh: 183, eur: 75.12 }]
@@ -1386,6 +1473,10 @@ class HomeEnergyCard extends HTMLElement {
       .fila .b i { display: block; height: 100%; border-radius: 2px; }
       .rayas { background-image: repeating-linear-gradient(135deg, rgba(255,255,255,.32) 0 4px, rgba(255,255,255,.08) 4px 8px) !important; background-color: transparent !important; }
       .pie { font-size: 12px; color: var(--suave); margin-top: auto; padding-top: 8px; }
+      .cy { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: .6vh 0; border-bottom: 1px solid var(--linea); font-size: 14px; }
+      .cy:last-child { border: 0; } .cy small { color: var(--suave); font-size: 12.5px; text-align: right; } .cy b { color: var(--naranja); }
+      .cy .i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 7px; }
+      .reparto { height: 8px; margin: 0 0 6px; } .rep { justify-content: flex-start; gap: 4px 16px; flex-wrap: wrap; font-size: 12px; margin-bottom: .8vh; }
       .aviso { padding: 24px; color: var(--suave); }
       @media (max-width: 900px) {
         ha-card { height: auto; overflow: visible; } .pag { position: static; grid-template-columns: 1fr; }
@@ -1477,6 +1568,33 @@ class HomeEnergyCard extends HTMLElement {
     const fondo = this._imagenFondo();
     const mini = `<div class="card mini"><h2>${v === 'hoy' ? 'Ahora por zona' : v === 'mes' ? 'Este mes por zona' : 'Al año por zona'}</h2>
       <div class="marco"><img src="${this._path}${fondo}" alt=""${fondo === 'noche.jpg' ? ' class="noche"' : ''}>${tags}</div></div>`;
+    // --- lavados, motor de la nevera y lo que se gasta siempre
+    const hhmm = (t) => new Date(t).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+    const cuando = (t) => {
+      const d = new Date(t), h0 = new Date(); h0.setHours(0, 0, 0, 0);
+      const dia = +d >= +h0 ? 'hoy' : +d >= +h0 - DIA ? 'ayer' : d.toLocaleDateString('es-ES', { weekday: 'short' }).replace('.', '');
+      return `${dia} ${hhmm(t)}`;
+    };
+    const dura = (ms) => { const m = Math.round(ms / 60e3); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`; };
+    const cy = [];
+    M.lista.forEach((a) => {
+      const pto = `<i class="i" style="background:${color(a.id)}"></i>`;
+      if (a.ciclos) {
+        const cs = M.ciclos(a), u = cs[cs.length - 1];
+        const txt = !u ? 'sin lavados en 7 días'
+          : u.enCurso ? `<b>en marcha</b> desde las ${hhmm(u.inicio)} · ${dura(Date.now() - u.inicio)} · ${K(u.wh / 1000)}`
+            : `último ${cuando(u.fin)} · ${dura(u.fin - u.inicio)} · ${K(u.wh / 1000)} · ${E(u.wh / 1000 * P)}${cs.length > 1 ? ` · ${cs.length} en 7 días` : ''}`;
+        cy.push(`<div class="cy"><span>${pto}${a.nombre}</span><small>${txt}</small></div>`);
+      }
+      if (a.motor) {
+        const m = M.motor(a);
+        cy.push(`<div class="cy"><span>${pto}${a.nombre}</span><small>${m ? `motor en marcha el <b>${Math.round(m.parte * 100)} %</b> del tiempo (${m.horas >= 23 ? '24 h' : `${Math.round(m.horas)} h`})` : 'aún sin datos del motor'}</small></div>`);
+      }
+    });
+    if (C.base_w) {
+      cy.push(`<div class="cy"><span>Siempre encendido <b>~${Math.round(C.base_w)} W</b></span><small>${E(C.base_w * 8.76 * P, 0)}/año · ${Math.round(r.fondoW)} W sin medir</small></div>`);
+    }
+    const ciclos = cy.length ? `<div class="card"><h2>Lavados y consumo fijo</h2>${cy.join('')}</div>` : '';
     const ahorros = (C.savings || []).length ? `<div class="card"><h2>Dónde ahorrar</h2>${C.savings.map((s) =>
       `<div class="ah"><span>${s.text}</span><b>${s.eur < 0 ? '−' : ''}${Math.abs(s.eur)} €/año</b></div>`).join('')}</div>` : '';
     // --- gráfico
@@ -1507,14 +1625,17 @@ class HomeEnergyCard extends HTMLElement {
         <div class="b"><i class="${f.sinMedir ? 'rayas' : ''}" style="width:${Math.max(1, (f.kwh / mx) * 100)}%;background:${color(f.id, i)}"></i></div></div>`; };
     const mitad = Math.ceil(r.filas.length / 2);
     const titulo = { hoy: 'Hoy por aparato', mes: 'Este mes por aparato', anio: '¿En qué se va la energía? · al año' }[v];
-    const lista = `<div class="card lista"><h2>${titulo}</h2><div class="cols"><div>${r.filas.slice(0, mitad).map(fila).join('')}</div>
+    const totK = r.filas.reduce((t, f) => t + f.kwh, 0);
+    const reparto = totK > 0 ? `<div class="stack reparto">${r.filas.map((f, i) => `<i class="${f.sinMedir ? 'rayas' : ''}" style="flex:${f.kwh};background:${color(f.id, i)}"></i>`).join('')}</div>
+      <div class="leyenda rep">${r.filas.slice(0, 5).map((f) => `<span>${f.nombre} <b>${Math.round((f.kwh / totK) * 100)} %</b></span>`).join('')}</div>` : '';
+    const lista = `<div class="card lista"><h2>${titulo}</h2>${reparto}<div class="cols"><div>${r.filas.slice(0, mitad).map(fila).join('')}</div>
       <div>${r.filas.slice(mitad).map((f, i) => fila(f, i + mitad)).join('')}</div></div>
-      <div class="pie">${P.toLocaleString('es-ES')} €/kWh con impuestos · medido con las regletas · rayado = sin medir${v === 'anio' ? ' (factura menos lo medido)' : ''} · estimado mientras haya pocos días de datos</div></div>`;
+      <div class="pie">${P.toLocaleString('es-ES')} €/kWh con impuestos · medido con enchufes Shelly · rayado = sin medir${v === 'anio' ? ' (factura menos lo medido)' : ''} · estimado mientras haya pocos días de datos</div></div>`;
     const tabs = ['hoy', 'mes', 'anio'].map((x) => `<button data-v="${x}" class="${x === v ? 'on' : ''}">${{ hoy: 'Hoy', mes: 'Mes', anio: 'Año' }[x]}</button>`).join('');
     this._card.innerHTML = `<div class="pag">
       <div class="sup">${C.back ? '<button class="volver">← Casa</button>' : ''}<div class="titulo">⚡ Energía</div><div class="tabs">${tabs}</div>
         <div class="tarifa">${C.tariff || ''}${C.tariff ? '<br>' : ''}${P.toLocaleString('es-ES')} €/kWh con impuestos</div></div>
-      <div class="col">${total}${mini}${ahorros}</div>
+      <div class="col">${total}${ciclos}${mini}${ahorros}</div>
       <div class="col"><div class="card graf">${graf}</div>${lista}</div></div>`;
     this._card.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => { this._vista = b.dataset.v; this._pintar(); }));
     const volver = this._card.querySelector('.volver'); if (volver) volver.addEventListener('click', () => navegar(C.back));

@@ -11,7 +11,7 @@ Rama de trabajo: `claude/intelligent-hypatia-tapfw6` (`main` solo tiene el escan
 - ✅ Áreas creadas en HA (planta "Vivienda"); ids en `layout.json` (`area_ha_id`)
 - ✅ Tarjeta `ha/home-3d-card.js` v0.5.0 (`kiosk: <usuario>` oculta barra y menú sin HACS; encaja en pantalla `fit`; tono 2200–4000 K; panel con brillo y temperatura; pulsación larga = ventana de HA) (sol, luces con fundido, iconos, panel, tiempo, hora dorada/azul, hojas, murciélagos, aviones, golondrinas)
 - ✅ HA enlazado al repo: clon parcial en `/config/www/diorama`; actualizar con `git -C www/diorama pull`
-  y subir `?v=` del recurso `/local/diorama/ha/home-3d-card.js` cuando cambie la tarjeta (va por `?v=11`)
+  y subir `?v=` del recurso `/local/diorama/ha/home-3d-card.js` cuando cambie la tarjeta (va por `?v=12`)
 - ✅ Tablet en la pared (Samsung Galaxy Tab, Android): usuario `tablet`, app de HA, `kiosk: tablet`, `fit: cover`,
   pantalla activa y app fijada (pasos en `ha/INSTALAR.md`)
 - ✅ Dispositivos de HA revisados (nov 2026): 24 TRADFRI (DIRIGERA por Matter), 6 mandos, Denon AVR-X1400H (salón),
@@ -36,6 +36,14 @@ Rama de trabajo: `claude/intelligent-hypatia-tapfw6` (`main` solo tiene el escan
 - ✅ Tarjeta v0.8.0: `temperatures` pone etiquetas «🌡️ 22,6°» sobre el diorama (toque = historial). Salón:
   `sensor.echo_dot_de_jorge_temperatura` en `at: [0.74, 0.36]` (junto a la tele). Como Alexa se corta a ratos, enseña el
   último valor bueno hasta 1 h (más apagado pasados 20 min) y, al abrir con el sensor caído, lo busca en el historial.
+- ✅ Tarjeta v0.8.1: todas las luces se pintan en un solo canvas (suma 'lighter') en vez de una `<img>` filtrada por luz:
+  la tablet ya no se atasca al encender/apagar varias a la vez.
+- ✅ 3 Shelly Plug M Gen3 (30 nov 2026): nevera (192.168.1.107), «Tele y Denon» (192.168.1.108: tele + Denon + Echo Dot)
+  y lavavajillas (192.168.1.109). Falta el de la lavadora. Router, NAS, mini PC de HA y Dirigera NO van en Shelly.
+- ✅ Tarjeta v0.9.0 (página de energía): tele medida por «Tele y Denon» (ya no 100 W × horas); nevera y lavavajillas;
+  tarjeta «Lavados y consumo fijo» (lavados del lavavajillas sacados de la curva de potencia: `ciclos` en aparatos.json;
+  % del motor de la nevera: `motor`; «siempre encendido»); barra de reparto con %. Fondo de la casa = **140 W**
+  (`base_w: 140`, medido con Iberdrola: de madrugada nunca baja de ~120 W).
 - ⏳ Siguiente: contador de toda la casa (Shelly EM o Datadis → `total_energy`); válvulas IKEA LILJEBAGGE (temperatura por habitación) cuando salgan en España.
 
 ## Cómo trabajar desde el escritorio
