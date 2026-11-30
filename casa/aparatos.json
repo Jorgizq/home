@@ -1,5 +1,5 @@
 {
-  "nota": "Aparatos que la tarjeta dibuja en vivo (no están en los renders) y que cuenta la página de energía (potencia = enchufe medido; estimado_w = vatios supuestos). Posiciones en cm como layout.json (+Y sur, +X oeste). Los muros están cortados a 140 cm: lo que esté más alto se baja a esa altura. Tras cambiar algo: python tools/aparatos.py (no hace falta Blender).",
+  "nota": "Aparatos que la tarjeta dibuja en vivo (no están en los renders) y que cuenta la página de energía (potencia = enchufe medido, o calculado por PowerCalc si calculado = true; estimado_w = vatios supuestos). Posiciones en cm como layout.json (+Y sur, +X oeste). Los muros están cortados a 140 cm: lo que esté más alto se baja a esa altura. Tras cambiar algo: python tools/aparatos.py (no hace falta Blender).",
   "aparatos": [
     {
       "id": "monitor_izquierdo", "nombre": "Monitor izquierdo", "grupo": "Monitores (2)", "tipo": "pantalla", "habitacion": "despacho",
@@ -61,6 +61,34 @@
       "potencia": ["sensor.cocina_lavavajillas_potencia"], "umbral": 15, "info": "sensor.cocina_lavavajillas_potencia",
       "ciclos": { "umbral": 15, "pausa_min": 30 },
       "nota": "Shelly Plug M «Lavavajillas» (192.168.1.109). Un lavado = tramos de más de 15 W separados por pausas de menos de 30 min."
+    },
+    {
+      "id": "luces_salon", "nombre": "Luces", "grupo": "Luces (25)", "tipo": "luces", "habitacion": "salon", "calculado": true,
+      "potencia": ["sensor.luz_tele_izquierda_potencia", "sensor.luz_tele_derecha_potencia", "sensor.luz_sofa_1_potencia", "sensor.luz_sofa_2_potencia", "sensor.luz_sofa_3_potencia"]
+    },
+    {
+      "id": "luces_comedor", "nombre": "Luces", "grupo": "Luces (25)", "tipo": "luces", "habitacion": "comedor", "calculado": true,
+      "potencia": ["sensor.luz_comedor_1_potencia", "sensor.luz_comedor_2_potencia"]
+    },
+    {
+      "id": "luces_hall", "nombre": "Luces", "grupo": "Luces (25)", "tipo": "luces", "habitacion": "hall", "calculado": true,
+      "potencia": ["sensor.luz_hall_potencia"]
+    },
+    {
+      "id": "luces_despacho", "nombre": "Luces", "grupo": "Luces (25)", "tipo": "luces", "habitacion": "despacho", "calculado": true,
+      "potencia": ["sensor.luz_escritorio_1_potencia", "sensor.luz_escritorio_2_potencia", "sensor.luz_escritorio_3_potencia", "sensor.luz_entrada_despacho_1_potencia", "sensor.luz_entrada_despacho_2_potencia", "sensor.luz_armario_despacho_1_potencia", "sensor.luz_armario_despacho_2_potencia"]
+    },
+    {
+      "id": "luces_dormitorio_principal", "nombre": "Luces", "grupo": "Luces (25)", "tipo": "luces", "habitacion": "dormitorio_principal", "calculado": true,
+      "potencia": ["sensor.luz_mesilla_jorge_potencia", "sensor.luz_mesilla_marta_potencia", "sensor.luz_foco_habitacion_1_potencia", "sensor.luz_foco_habitacion_2_potencia", "sensor.luz_foco_habitacion_3_potencia", "sensor.luz_foco_habitacion_4_potencia", "sensor.luz_foco_habitacion_5_potencia"]
+    },
+    {
+      "id": "luces_dormitorio_2", "nombre": "Luces", "grupo": "Luces (25)", "tipo": "luces", "habitacion": "dormitorio_2", "calculado": true,
+      "potencia": ["sensor.luz_zeppelin_potencia", "sensor.luz_paula_lamparita_potencia"]
+    },
+    {
+      "id": "luces_pasillo", "nombre": "Luces", "grupo": "Luces (25)", "tipo": "luces", "habitacion": "pasillo", "calculado": true,
+      "potencia": ["sensor.luz_pasillo_potencia"]
     }
   ]
 }

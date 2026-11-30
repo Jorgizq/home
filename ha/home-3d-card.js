@@ -33,7 +33,7 @@
  *                          #   Para editar el panel en ese dispositivo, añade ?editar a la dirección.
  * Tocar la pastilla del tiempo (abajo a la izquierda) prueba los efectos aunque no esté lloviendo.
  */
-const VERSION = '0.9.0';
+const VERSION = '0.9.1';
 
 class Home3dCard extends HTMLElement {
   setConfig(config) {
@@ -632,7 +632,7 @@ class Home3dCard extends HTMLElement {
     const aps = (this._listaAparatos || []).filter((a) => a.habitacion === clave);
     const ws = aps.map((a) => this._vatios(a)).filter((w) => w != null);
     const total = ws.length ? `<span class="total">${Aparatos.vatios(ws.reduce((x, y) => x + y, 0))} W ahora</span>` : '';
-    const filasAp = aps.map((a) => this._filaAparato(a)).join('');
+    const filasAp = aps.filter((a) => a.tipo !== 'luces').map((a) => this._filaAparato(a)).join('');  // las luces ya salen abajo, una a una
     const cuerpo = filasAp
       ? `<div class="seccion">Aparatos</div>${filasAp}${filas ? `<div class="seccion">Luces</div>${filas}` : ''}`
       : filas || '<div class="estado">Sin luces en Home Assistant</div>';
@@ -1302,7 +1302,7 @@ class Energia {
       const k = vista === 'anio' ? this.kwhAnual(a) : this.kwhAparato(a, desde, ahora);
       const w = this.vatiosAhora(a);
       const sub = this.medido(a) ? 'medido' : a.tipo === 'tele' ? `estimado: ${a.estimado_w} W × horas encendida` : `estimado: ${a.estimado_w} W`;
-      return { id: a.id, nombre: a.nombre, grupo: a.grupo, habitacion: a.habitacion, kwh: k, eur: k * P, sub, w, medido: this.medido(a), tele: a.tipo === 'tele' };
+      return { id: a.id, nombre: a.nombre, grupo: a.grupo, habitacion: a.habitacion, kwh: k, eur: k * P, sub, w, medido: this.medido(a), calc: !!a.calculado, tele: a.tipo === 'tele' };
     });
     const zonas = {};  // por habitación (antes de juntar grupos, que pueden estar en sitios distintos)
     for (const f of filas) if (f.habitacion) { const z = zonas[f.habitacion] || (zonas[f.habitacion] = { kwh: 0, w: 0 }); z.kwh += f.kwh; z.w += f.w || 0; }
@@ -1311,7 +1311,7 @@ class Energia {
     if (this.cfg.total_energy && vista !== 'anio') totalKwh = this.kwhAparato({ potencia: ['x'], energia: [this.cfg.total_energy] }, desde, ahora);
     else totalKwh = (this.cfg.yearly_kwh / 8760) * horas;
     filas.push({ id: 'fondo', nombre: 'Fondo sin medir', sub: `router, HA, NAS y esperas (~${Math.round(fW)} W siempre)`, kwh: (fW * horas) / 1000, sinMedir: true });
-    filas.push({ id: 'resto', nombre: 'Resto sin medir', sub: vista === 'anio' ? 'lavadora, horno, luces, cocina…' : 'lavadora, horno, luces… (estimado)',
+    filas.push({ id: 'resto', nombre: 'Resto sin medir', sub: vista === 'anio' ? 'lavadora, horno, cocina, luces sin domótica…' : 'lavadora, horno, cocina… (estimado)',
       kwh: Math.max(0, totalKwh - conocido), sinMedir: true });
     // aparatos del mismo grupo (los dos monitores, los dos Echo) en una sola fila
     const juntas = [];
@@ -1321,7 +1321,7 @@ class Energia {
     }
     for (const f of juntas) {
       f.eur = f.kwh * P;
-      if (f.medido) f.sub = `medido · ${Aparatos.vatios(f.w)} W ahora`;
+      if (f.medido) f.sub = `${f.calc ? 'calculado (PowerCalc)' : 'medido'} · ${Aparatos.vatios(f.w)} W ahora`;
       else if (f.tele && f.w) f.sub += ' · encendida ahora';
     }
     for (const z of Object.values(zonas)) z.eur = z.kwh * P;
@@ -1372,7 +1372,7 @@ class Energia {
 const COLORES = { dock: '#ffb547', tele: '#7aa7ff', aire: '#7fd6ff', monitor_izquierdo: '#c79bff', monitor_derecho: '#a98bff',
   echo_dot: '#ff8fb1', echo_show: '#ff6f9a', sonos: '#c8e46a', mesa: '#9be3b4', nevera: '#6fe0c8', lavavajillas: '#f59f7a',
   fondo: '#8a8f98', resto: '#5d626b' };
-const color = (id, i = 0) => COLORES[id] || ['#ffd27a', '#6fe0c8', '#f59f7a', '#b0c4ff'][i % 4];
+const color = (id, i = 0) => COLORES[id] || (id.startsWith('luces') ? '#ffe08a' : null) || ['#ffd27a', '#6fe0c8', '#f59f7a', '#b0c4ff'][i % 4];
 
 /*
  * Página de energía (una vista aparte del panel):
@@ -1630,7 +1630,7 @@ class HomeEnergyCard extends HTMLElement {
       <div class="leyenda rep">${r.filas.slice(0, 5).map((f) => `<span>${f.nombre} <b>${Math.round((f.kwh / totK) * 100)} %</b></span>`).join('')}</div>` : '';
     const lista = `<div class="card lista"><h2>${titulo}</h2>${reparto}<div class="cols"><div>${r.filas.slice(0, mitad).map(fila).join('')}</div>
       <div>${r.filas.slice(mitad).map((f, i) => fila(f, i + mitad)).join('')}</div></div>
-      <div class="pie">${P.toLocaleString('es-ES')} €/kWh con impuestos · medido con enchufes Shelly · rayado = sin medir${v === 'anio' ? ' (factura menos lo medido)' : ''} · estimado mientras haya pocos días de datos</div></div>`;
+      <div class="pie">${P.toLocaleString('es-ES')} €/kWh con impuestos · medido con enchufes Shelly, luces calculadas con PowerCalc · rayado = sin medir${v === 'anio' ? ' (factura menos lo medido)' : ''} · estimado mientras haya pocos días de datos</div></div>`;
     const tabs = ['hoy', 'mes', 'anio'].map((x) => `<button data-v="${x}" class="${x === v ? 'on' : ''}">${{ hoy: 'Hoy', mes: 'Mes', anio: 'Año' }[x]}</button>`).join('');
     this._card.innerHTML = `<div class="pag">
       <div class="sup">${C.back ? '<button class="volver">← Casa</button>' : ''}<div class="titulo">⚡ Energía</div><div class="tabs">${tabs}</div>

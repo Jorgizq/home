@@ -11,7 +11,7 @@ Rama de trabajo: `claude/intelligent-hypatia-tapfw6` (`main` solo tiene el escan
 - ✅ Áreas creadas en HA (planta "Vivienda"); ids en `layout.json` (`area_ha_id`)
 - ✅ Tarjeta `ha/home-3d-card.js` v0.5.0 (`kiosk: <usuario>` oculta barra y menú sin HACS; encaja en pantalla `fit`; tono 2200–4000 K; panel con brillo y temperatura; pulsación larga = ventana de HA) (sol, luces con fundido, iconos, panel, tiempo, hora dorada/azul, hojas, murciélagos, aviones, golondrinas)
 - ✅ HA enlazado al repo: clon parcial en `/config/www/diorama`; actualizar con `git -C www/diorama pull`
-  y subir `?v=` del recurso `/local/diorama/ha/home-3d-card.js` cuando cambie la tarjeta (va por `?v=12`)
+  y subir `?v=` del recurso `/local/diorama/ha/home-3d-card.js` cuando cambie la tarjeta (va por `?v=13`)
 - ✅ Tablet en la pared (Samsung Galaxy Tab, Android): usuario `tablet`, app de HA, `kiosk: tablet`, `fit: cover`,
   pantalla activa y app fijada (pasos en `ha/INSTALAR.md`)
 - ✅ Dispositivos de HA revisados (nov 2026): 24 TRADFRI (DIRIGERA por Matter), 6 mandos, Denon AVR-X1400H (salón),
@@ -44,6 +44,10 @@ Rama de trabajo: `claude/intelligent-hypatia-tapfw6` (`main` solo tiene el escan
   tarjeta «Lavados y consumo fijo» (lavados del lavavajillas sacados de la curva de potencia: `ciclos` en aparatos.json;
   % del motor de la nevera: `motor`; «siempre encendido»); barra de reparto con %. Fondo de la casa = **140 W**
   (`base_w: 140`, medido con Iberdrola: de madrugada nunca baja de ~120 W).
+- ✅ Tarjeta v0.9.1: luces calculadas con **PowerCalc** (integración del Marketplace; 25 luces IKEA con perfil de su
+  biblioteca → `sensor.luz_<luz>_potencia` / `_energia`). En `casa/aparatos.json` una entrada `luces_<habitación>` por
+  habitación con `calculado: true` y `grupo: "Luces (N)"`: la página de energía la pinta como «calculado (PowerCalc)»;
+  el panel de la habitación no la repite (ya lista cada luz) pero sí suma sus W al total.
 - ⏳ Siguiente: contador de toda la casa (Shelly EM o Datadis → `total_energy`); válvulas IKEA LILJEBAGGE (temperatura por habitación) cuando salgan en España.
 
 ## Cómo trabajar desde el escritorio
