@@ -35,7 +35,7 @@
  *                          # (también en custom:home-energy-card)
  * Tocar la pastilla del tiempo (abajo a la izquierda) prueba los efectos aunque no esté lloviendo.
  */
-const VERSION = '0.10.0';
+const VERSION = '0.11.0';
 
 // Tema claro: ¿de día? (sol por encima del horizonte), salvo que la configuración fuerce uno.
 const temaClaro = (config, el) => (config.theme === 'light' || ((config.theme || 'auto') === 'auto' && el > 0));
@@ -615,6 +615,7 @@ class Home3dCard extends HTMLElement {
     else if (a.tipo === 'aire') txt = on ? 'encendido' : 'en reposo';
     else if (a.tipo === 'enchufe') txt = on ? '' : 'apagado';
     else if (a.tipo === 'nevera') txt = on ? 'motor en marcha' : 'motor parado';
+    else if (a.tipo === 'caldera') txt = on ? 'en marcha' : 'en reposo';
     else if (a.tipo === 'lavavajillas' || a.tipo === 'lavadora') txt = on ? 'lavando' : 'en reposo';
     else txt = on ? 'encendido' : 'apagado';
     if (w != null && (on || w >= 0.5)) txt = (txt ? txt + ' · ' : '') + `${Aparatos.vatios(w)} W`;
@@ -1452,7 +1453,7 @@ class Energia {
 }
 
 const COLORES = { dock: '#ffb547', tele: '#7aa7ff', aire: '#7fd6ff', monitor_izquierdo: '#c79bff', monitor_derecho: '#a98bff',
-  echo_dot: '#ff8fb1', echo_show: '#ff6f9a', sonos: '#c8e46a', mesa: '#9be3b4', nevera: '#6fe0c8', lavavajillas: '#f59f7a',
+  echo_dot: '#ff8fb1', echo_show: '#ff6f9a', sonos: '#c8e46a', mesa: '#9be3b4', nevera: '#6fe0c8', lavavajillas: '#f59f7a', caldera: '#ff7a59',
   fondo: '#8a8f98', resto: '#5d626b' };
 const color = (id, i = 0) => COLORES[id] || (id.startsWith('luces') ? '#ffe08a' : null) || ['#ffd27a', '#6fe0c8', '#f59f7a', '#b0c4ff'][i % 4];
 
@@ -1690,7 +1691,7 @@ class HomeEnergyCard extends HTMLElement {
       }
       if (a.motor) {
         const m = M.motor(a);
-        cy.push(`<div class="cy"><span>${pto}${a.nombre}</span><small>${m ? `motor en marcha el <b>${Math.round(m.parte * 100)} %</b> del tiempo (${m.horas >= 23 ? '24 h' : `${Math.round(m.horas)} h`})` : 'aún sin datos del motor'}</small></div>`);
+        cy.push(`<div class="cy"><span>${pto}${a.nombre}</span><small>${m ? `${a.tipo === 'nevera' ? 'motor ' : ''}en marcha el <b>${Math.round(m.parte * 100)} %</b> del tiempo (${m.horas >= 23 ? '24 h' : `${Math.round(m.horas)} h`})` : 'aún sin datos del motor'}</small></div>`);
       }
     });
     if (C.base_w) {
@@ -1748,9 +1749,459 @@ class HomeEnergyCard extends HTMLElement {
 HomeEnergyCard.prototype._kioskoActivo = Home3dCard.prototype._kioskoActivo;
 HomeEnergyCard.prototype._kiosko = Home3dCard.prototype._kiosko;
 
+/*
+ * Panel de la casa (pensado para la tablet en vertical; en horizontal se reparte en tres columnas):
+ * saludo y tiempo, pastillas de estado, el diorama en pequeño (solo para mirar), electrodomésticos,
+ * energía de hoy, lo que se ve en la tele y lo que suena, el robot y las luces encendidas.
+ *   type: custom:home-panel-card
+ *   path: /local/diorama/render/salida/
+ *   energy: /dashboard-diorama/energia   # tarifa de esa tarjeta de energía; la pastilla de € la abre
+ *   name: Jorge                           # saludo (opcional)
+ *   inside: sensor.echo_dot_de_jorge_temperatura   # «dentro 22,3°»
+ *   person: person.jorge_izquierdo        # pastilla «En casa» / «Fuera»
+ *   tv: media_player.television
+ *   tv_apps: [Netflix, Movistar Plus, Live TV, PlayStation 5]   # atajos: nombres de la lista de fuentes de la tele
+ *   console: media_player.salon_playstation_5
+ *   music: [media_player.echo_show_de_jorge, media_player.echo_dot_de_jorge, media_player.oficina_oficina]
+ *   appliances: [lavavajillas, nevera, caldera, lavadora]   # ids de aparatos.json; los que no estén salen «sin medidor»
+ *   room_names: { dormitorio_2: Paula }   # nombres cortos de habitación (robot y luces)
+ *   vacuum: vacuum.roborock            # opcional (sin él, la tarjeta del robot espera)
+ *   vacuum_rooms: { salon: 16, cocina: 17 }   # segmento del robot de cada habitación (limpiar por habitaciones)
+ *   labels:                            # etiquetas sobre el diorama pequeño
+ *     - { entity: sensor.echo_dot_de_jorge_temperatura, room: salon }
+ *     - { room: despacho, power: true }  # vatios de los aparatos de esa habitación
+ *   theme, kiosk, header: como en el diorama
+ */
+const ICONO_TIEMPO = { sunny: '☀️', 'clear-night': '🌙', partlycloudy: '⛅', cloudy: '☁️', rainy: '🌧️', pouring: '🌧️',
+  'lightning-rainy': '⛈️', lightning: '🌩️', snowy: '❄️', 'snowy-rainy': '🌨️', fog: '🌫️', hail: '🌨️', windy: '💨', exceptional: '⚠️' };
+const TIPO_ICONO = { lavavajillas: '🍽️', lavadora: '🧺', nevera: '🧊', caldera: '🔥', secadora: '🌀', horno: '♨️' };
+const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const num = (x, d = 1) => Number(x).toLocaleString('es-ES', { minimumFractionDigits: d, maximumFractionDigits: d });
+const hhmm = (t) => new Date(t).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+const duracion = (ms) => { const m = Math.max(0, Math.round(ms / 60e3)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`; };
+
+class HomePanelCard extends HTMLElement {
+  setConfig(config) {
+    if (!config.path) throw new Error('Falta "path" (carpeta con indice.json y aparatos.json)');
+    this._config = { appliances: ['lavavajillas', 'nevera', 'caldera', 'lavadora'], tv_apps: [], music: [], labels: [], ...config };
+    this._path = config.path.endsWith('/') ? config.path : config.path + '/';
+    this._habsRobot = this._habsRobot || new Set();
+    if (!this._root) this._montar();
+    this._cargar();
+  }
+
+  getCardSize() { return 12; }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._kiosko();
+    if (!this._indice) return;
+    this._iniciarEnergia();
+    // repinta si cambia algo que se ve (estados, títulos) y, como mucho cada 15 s, por los vatios
+    const C = this._config, S = hass.states;
+    const ids = [C.tv, C.console, C.vacuum, C.person, C.inside, this._entidadTiempo(), ...C.music,
+      ...this._indice.luces.filter((l) => l.entidad).map((l) => l.entidad)].filter(Boolean);
+    const firma = ids.map((e) => { const s = S[e]; if (!s) return ''; const a = s.attributes;
+      return `${s.state}|${a.source || ''}|${a.media_title || ''}|${a.temperature ?? ''}|${a.brightness || ''}`; }).join(';')
+      + `#${Math.round(((S['sun.sun'] || {}).attributes || {}).elevation || 0)}`;
+    if (firma === this._firma && Date.now() - (this._pintadoEn || 0) < 15e3) return;
+    this._firma = firma;
+    this._pintar();
+  }
+
+  connectedCallback() { if (this._hass && this._indice) this._pintar(); }
+
+  _montar() {
+    this._root = this.attachShadow({ mode: 'open' });
+    this._root.innerHTML = `<style>
+      :host { display: block; }
+      ha-card { --tarjeta: rgba(255,255,255,.045); --borde: rgba(255,255,255,.06); --sombra: none; --txt: #f3f0ea; --suave: rgba(243,240,234,.58);
+                --linea: rgba(255,255,255,.08); --sub: rgba(255,255,255,.05); --chip: rgba(255,255,255,.08); --acento: #ffb547; --verde: #7fd99a;
+                --chip-on: rgba(255,181,71,.16); --chip-on-txt: #ffc56b;
+                height: calc(100vh - var(--cabecera, 56px)); height: calc(100dvh - var(--cabecera, 56px)); overflow: hidden; position: relative;
+                color: var(--txt); background: radial-gradient(1200px 800px at 20% 0%, #1a1d24, #0a0c10 70%); border: 0; border-radius: 0;
+                font: 14px/1.35 var(--paper-font-body1_-_font-family, Roboto, "Segoe UI", system-ui, sans-serif); user-select: none; }
+      ha-card.claro { --tarjeta: rgba(255,255,255,.66); --borde: rgba(255,255,255,.9); --sombra: 0 10px 30px rgba(120,92,55,.10), inset 0 1px 0 #fff;
+                --txt: #2b2723; --suave: rgba(43,39,35,.55); --linea: rgba(43,39,35,.08); --sub: rgba(255,255,255,.7); --chip: rgba(43,39,35,.06);
+                --acento: #e08a10; --verde: #2f9a5a; --chip-on: #fff3df; --chip-on-txt: #8a4f00;
+                background: radial-gradient(1400px 900px at 10% 0%, #faf7f3, #ebe4da 70%); }
+      .pag { transform-origin: 0 0; width: var(--ancho, 720px); padding: 18px 16px; box-sizing: border-box;
+             display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; align-items: start; }
+      .c0 { grid-column: 1 / 3; display: grid; grid-template-columns: 1fr 280px; gap: 14px; margin-bottom: 12px; }
+      .c1, .c2 { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+      ha-card.horizontal .pag { grid-template-columns: .9fr 1fr 1fr; }
+      ha-card.horizontal .c0 { grid-column: auto; grid-template-columns: 1fr; margin: 0; }
+      .card { background: var(--tarjeta); border: 1px solid var(--borde); border-radius: 22px; padding: 14px 16px; box-shadow: var(--sombra); }
+      h2 { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--suave); margin: 0 0 10px; font-weight: 600; }
+      [data-acc] { cursor: pointer; }
+      .cab small { color: var(--suave); font-size: 13px; }
+      .cab h1 { margin: 2px 0 0; font-size: 30px; font-weight: 600; letter-spacing: -.01em; line-height: 1.15; }
+      .clima { margin: 12px 0 14px; display: flex; align-items: baseline; gap: 10px; color: var(--suave); font-size: 13px; }
+      .clima b { font-size: 30px; font-weight: 500; color: var(--txt); }
+      .pills { display: flex; flex-wrap: wrap; gap: 8px; }
+      .pill { background: var(--sub); border-radius: 999px; padding: 7px 12px; font-size: 13px; white-space: nowrap; box-shadow: var(--sombra); }
+      .pill b { color: var(--acento); font-weight: 600; } .pill.ok b { color: var(--verde); }
+      .dio { padding: 0; overflow: hidden; align-self: start; }
+      .marco { position: relative; width: 100%; aspect-ratio: var(--ar-dio, 1.228); overflow: hidden; }
+      .lienzo { position: absolute; }
+      .lienzo img, .lienzo canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+      .lienzo canvas { mix-blend-mode: plus-lighter; } .lienzo img.noche { filter: brightness(1.45); }
+      .et { position: absolute; transform: translate(-50%, -50%); background: rgba(255,251,246,.9); color: #2b2723; border-radius: 999px;
+            padding: 3px 8px; font-size: 11px; white-space: nowrap; box-shadow: 0 3px 10px rgba(80,60,35,.2); }
+      .et b { color: #e08a10; }
+      .rej { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+      .ap { background: var(--sub); border-radius: 16px; padding: 10px; min-width: 0; }
+      .ap .n { font-size: 12.5px; color: var(--suave); }
+      .ap .e { font-size: 15px; font-weight: 600; margin: 2px 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .ap .e.on { color: var(--acento); } .ap .e.mal { color: #d23b2a; }
+      .ap .d { font-size: 11px; color: var(--suave); }
+      .ap.gris { opacity: .55; }
+      .barra { height: 6px; border-radius: 3px; background: var(--chip); overflow: hidden; margin: 4px 0 5px; }
+      .barra i { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, #ffc15a, #f29a1f); }
+      .barra i.frio { background: #7fb7e6; } .barra i.calor { background: linear-gradient(90deg, #ffb18a, #ff7a59); }
+      .en .gr b { font-size: 30px; font-weight: 500; }
+      .en .gr span { display: block; color: var(--suave); font-size: 12.5px; }
+      .horas { display: flex; gap: 3px; align-items: flex-end; height: 40px; margin: 10px 0 6px; }
+      .horas .h { flex: 1; display: flex; flex-direction: column-reverse; height: 100%; }
+      .horas .h i { display: block; } .horas .h i:last-child { border-radius: 3px 3px 0 0; }
+      .horas .h i.f { background: repeating-linear-gradient(135deg, rgba(128,120,110,.45) 0 3px, rgba(128,120,110,.12) 3px 6px); }
+      .horas .h i.m { background: linear-gradient(180deg, #f6b24a, #f29a1f); }
+      .top3 div { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding: 4px 0; border-top: 1px solid var(--linea); }
+      .top3 div span:last-child { color: var(--suave); white-space: nowrap; }
+      .tv, .musica { display: flex; gap: 12px; align-items: center; }
+      .tv .app, .musica .art { width: 60px; height: 60px; border-radius: 14px; flex: none; background: #1c1c1e center / cover no-repeat;
+            display: grid; place-items: center; color: #fff; font-size: 24px; box-shadow: 0 6px 16px rgba(0,0,0,.22); overflow: hidden; }
+      .musica .art { width: 52px; height: 52px; background-color: #a0482b; font-size: 20px; }
+      .t { font-weight: 600; font-size: 16px; } .s { color: var(--suave); font-size: 12.5px; }
+      .vivo { font-size: 11px; font-weight: 600; color: #d23b2a; margin-left: 6px; }
+      .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+      .chip { border-radius: 999px; padding: 6px 11px; font-size: 12.5px; background: var(--chip); }
+      .chip.on { background: var(--chip-on); box-shadow: inset 0 0 0 1.5px #f29a1f; color: var(--chip-on-txt); font-weight: 600; }
+      .chips.apagado .chip { opacity: .45; }
+      .sep { border-top: 1px solid var(--linea); margin: 12px 0; }
+      .ctrl { display: flex; gap: 6px; justify-content: center; margin-top: 8px; }
+      .ctrl span { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: var(--chip); font-size: 13px; }
+      .ctrl span.p { background: linear-gradient(180deg, #ffc15a, #f29a1f); color: #2b1a05; box-shadow: 0 3px 10px rgba(242,154,31,.35); }
+      .otros { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--linea); font-size: 12.5px; color: var(--suave); }
+      .robot .top { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+      .robot .ic { width: 40px; height: 40px; border-radius: 50%; background: #fff; box-shadow: inset 0 0 0 3px #e7ded2, 0 3px 10px rgba(120,92,55,.15);
+                   display: grid; place-items: center; font-size: 16px; color: #2b2723; flex: none; }
+      .robot .top b { display: block; font-size: 15px; }
+      .robot.espera .chips { opacity: .5; }
+      .botones { display: flex; gap: 6px; margin-top: 10px; }
+      .botones span { flex: 1; text-align: center; padding: 9px 0; border-radius: 12px; background: var(--chip); font-size: 13px; white-space: nowrap; }
+      .botones span.p { background: linear-gradient(180deg, #ffc15a, #f29a1f); color: #2b1a05; font-weight: 600; }
+      .lfila { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 14px; padding: 5px 0; border-top: 1px solid var(--linea); }
+      .lfila:first-of-type { border-top: 0; } .lfila em { font-style: normal; font-size: 12px; color: var(--suave); text-align: right; }
+      .aviso { padding: 24px; color: var(--suave); }
+    </style><ha-card><div class="aviso">Cargando el panel…</div></ha-card>`;
+    this._card = this._root.querySelector('ha-card');
+    this._card.addEventListener('click', (ev) => {
+      const el = ev.composedPath().find((n) => n.dataset && n.dataset.acc);
+      if (el) this._accion(el.dataset.acc, el.dataset);
+    });
+    new ResizeObserver(() => this._ajustar()).observe(this._card);
+  }
+
+  async _cargar() {
+    try {
+      const [ri, ra] = await Promise.all([fetch(`${this._path}indice.json?v=${VERSION}`, { cache: 'no-cache' }),
+        fetch(`${this._path}aparatos.json?v=${VERSION}`, { cache: 'no-cache' })]);
+      this._indice = await ri.json();
+      this._listaAparatos = ra.ok ? ((await ra.json()).aparatos || []) : [];
+    } catch (e) { this._card.innerHTML = `<div class="aviso">No encuentro ${esc(this._path)}indice.json</div>`; return; }
+    const cab = this._config.header ?? 'var(--header-height, 56px)';
+    this._card.style.setProperty('--cabecera', typeof cab === 'number' ? `${cab}px` : cab);
+    const [W, H] = this._indice.resolucion, r = this._config.crop || [0.1125, 0.0333, 0.9875, 0.9833];  // la casa entera, sin bordes
+    this._recorte = r;
+    this._card.innerHTML = `<div class="pag">
+      <div class="c0"><div class="cab"></div><div class="card dio"><div class="marco"><div class="lienzo"><img alt=""><canvas></canvas></div><div class="ets"></div></div></div></div>
+      <div class="c1"><div class="card elec"></div><div class="card en"></div><div class="card luces"></div></div>
+      <div class="c2"><div class="card ahora"></div><div class="card robot"></div></div></div>`;
+    this._card.style.setProperty('--ar-dio', (((r[2] - r[0]) * W) / ((r[3] - r[1]) * H)).toFixed(4));
+    const lz = this._card.querySelector('.lienzo');
+    Object.assign(lz.style, { left: `${(-r[0] / (r[2] - r[0])) * 100}%`, top: `${(-r[1] / (r[3] - r[1])) * 100}%`,
+      width: `${100 / (r[2] - r[0])}%`, height: `${100 / (r[3] - r[1])}%` });
+    this._cv = lz.querySelector('canvas'); this._cv.width = 640; this._cv.height = Math.round((640 * H) / W);
+    this._kioskoAplicado = undefined; this._firma = ''; this._html = {};
+    if (this._hass) this.hass = this._hass;
+  }
+
+  _pintarEnergia() { this._pintar(); }  // lo llama _iniciarEnergia al cargar las estadísticas
+
+  // Escala todo el panel para que quepa en la pantalla (diseñado a 720 px de ancho en vertical y 1200 en horizontal).
+  _ajustar() {
+    const pag = this._card && this._card.querySelector('.pag'); if (!pag) return;
+    const w = this._card.clientWidth, h = this._card.clientHeight; if (!w || !h) return;
+    const horiz = w > h * 1.15, bases = horiz ? [1200, 1120, 1040, 980] : [720, 680, 640, 600];
+    this._card.classList.toggle('horizontal', horiz);
+    let base = bases[0];
+    for (const b of bases) {  // el ancho de diseño más estrecho que aún cabe en alto: si sobra sitio, todo más grande
+      pag.style.setProperty('--ancho', `${b}px`);
+      if (pag.scrollHeight * (w / b) <= h) base = b; else break;
+    }
+    pag.style.setProperty('--ancho', `${base}px`);
+    let k = w / base;
+    pag.style.transform = `scale(${k})`;
+    const alto = pag.scrollHeight * k;
+    if (alto > h) { k *= h / alto; pag.style.transform = `scale(${k})`; pag.style.marginLeft = `${(w - base * k) / 2}px`; } else pag.style.marginLeft = '0';
+  }
+
+  _poner(sel, html) {  // solo toca el DOM de una tarjeta si su contenido ha cambiado
+    if (this._html[sel] === html) return;
+    this._html[sel] = html;
+    const el = this._card.querySelector(sel); if (el) el.innerHTML = html;
+  }
+
+  _estado(e) { return e && this._hass.states[e]; }
+  _w(e) { const s = this._estado(e), v = s ? parseFloat(s.state) : NaN; return Number.isFinite(v) ? v : null; }
+
+  _pintar() {
+    if (!this._indice || !this._hass || !this._card.querySelector('.pag')) return;
+    this._pintadoEn = Date.now();
+    const sol = this._estado('sun.sun'), el = sol ? Number(sol.attributes.elevation) : 30;
+    this._card.classList.toggle('claro', temaClaro(this._config, el));
+    const M = this._energia && this._energia.cargadoEn ? this._energia : null;
+    if (M) M.hass = this._hass;
+    this._pintarCabecera(M);
+    this._pintarDiorama();
+    this._pintarElectro(M);
+    this._pintarEnergiaHoy(M);
+    this._pintarAhora();
+    this._pintarRobot();
+    this._pintarLuces();
+    requestAnimationFrame(() => this._ajustar());
+  }
+
+  _nombreHab(k, h) { const n = (this._config.room_names || {})[k]; return n || (h ? h.nombre.replace(/^Dormitorio principal$/, 'Dormitorio') : k); }
+
+  _lucesOn() { return this._indice.luces.filter((l) => l.entidad && (this._estado(l.entidad) || {}).state === 'on'); }
+
+  _pintarCabecera(M) {
+    const C = this._config, ahora = new Date(), h = ahora.getHours();
+    const saludo = h < 6 ? 'Buenas noches' : h < 13 ? 'Buenos días' : h < 21 ? 'Buenas tardes' : 'Buenas noches';
+    const fecha = ahora.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' });
+    const t = this._estado(this._entidadTiempo()), a = t ? t.attributes : {};
+    const dentro = this._w(C.inside);
+    const clima = t ? `<div class="clima"><span style="font-size:26px">${ICONO_TIEMPO[t.state] || '🌡️'}</span><b>${a.temperature != null ? num(a.temperature) + '°' : ''}</b>
+      <span>${dentro != null ? `dentro ${num(dentro)}°` : ''}${a.humidity != null ? ` · ${Math.round(a.humidity)} %` : ''}</span></div>` : '<div class="clima"></div>';
+    const pills = [];
+    pills.push(`<div class="pill">💡 <b>${this._lucesOn().length}</b> luces</div>`);
+    if (M) {
+      const r = M.resumen('hoy'), w = M.lista.reduce((s, x) => s + M.vatiosAhora(x), 0) + r.fondoW;
+      pills.push(`<div class="pill" data-acc="energia">⚡ <b>${Math.round(w)} W</b> ahora</div>`,
+        `<div class="pill" data-acc="energia">€ <b>${num(r.total, 2)}</b> hoy</div>`);
+    }
+    const pantallas = this._listaAparatos.filter((x) => x.tipo === 'pantalla');
+    if (pantallas.some((x) => (x.potencia || []).reduce((s, e) => s + (this._w(e) || 0), 0) > (x.umbral ?? 5))) pills.push('<div class="pill ok">🖥️ <b>Trabajando</b></div>');
+    const p = this._estado(C.person);
+    if (p) pills.push(p.state === 'home' ? '<div class="pill ok">🏠 <b>En casa</b></div>' : '<div class="pill">🚶 <b>Fuera</b></div>');
+    this._poner('.cab', `<small>${fecha.charAt(0).toUpperCase() + fecha.slice(1)}</small><h1>${saludo}${C.name ? `, ${esc(C.name)}` : ''}</h1>
+      ${clima}<div class="pills">${pills.join('')}</div>`);
+  }
+
+  _pintarDiorama() {
+    const fondo = this._imagenFondo(), sol = this._estado('sun.sun');
+    const claro = temaClaro(this._config, sol ? Number(sol.attributes.elevation) : 30);
+    let src = this._path + fondo;
+    if (claro && fondo !== 'noche.jpg') {
+      const ya = SueloCrema.ya(this._path, fondo);
+      if (ya) src = ya; else SueloCrema.url(this._path, fondo).then(() => this._pintarDiorama());
+    }
+    const noche = fondo === 'noche.jpg';
+    const luces = this._lucesOn().map((l) => { const a = this._estado(l.entidad).attributes;
+      return { l, f: (0.2 + 0.8 * (a.brightness != null ? a.brightness / 255 : 1)) * (noche ? 1 : 0.6), filtro: Home3dCard._tono(a.color_temp_kelvin) }; });
+    const k = src + '|' + luces.map((x) => `${x.l.entidad}:${x.f.toFixed(2)}`).join(',');
+    if (k !== this._kDio) {
+      this._kDio = k;
+      const img = this._card.querySelector('.lienzo img'); if (img.getAttribute('src') !== src) img.src = src;
+      img.classList.toggle('noche', noche);
+      Promise.all(luces.map((x) => cargarImagen(this._path + x.l.archivo).catch(() => null))).then((imgs) => {
+        if (this._kDio !== k) return;
+        const c = this._cv.getContext('2d');
+        c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1; c.filter = 'none'; c.clearRect(0, 0, this._cv.width, this._cv.height);
+        c.globalCompositeOperation = 'lighter';
+        imgs.forEach((im, i) => { if (!im) return; c.globalAlpha = luces[i].f; c.filter = luces[i].filtro || 'none'; c.drawImage(im, 0, 0, this._cv.width, this._cv.height); });
+        c.globalAlpha = 1; c.filter = 'none'; c.globalCompositeOperation = 'source-over';
+      });
+    }
+    // etiquetas: temperatura de un sensor o vatios de los aparatos de una habitación
+    const r = this._recorte;
+    const ets = (this._config.labels || []).map((lb) => {
+      const hab = lb.room && this._indice.habitaciones[lb.room];
+      const [u, v] = lb.at || (hab ? hab.centro : [0.5, 0.5]);
+      let txt = '';
+      if (lb.power) {
+        const ws = this._listaAparatos.filter((a) => a.habitacion === lb.room && a.tipo !== 'luces').flatMap((a) => a.potencia || []).map((e) => this._w(e)).filter((w) => w != null);
+        if (!ws.length) return '';
+        txt = `${lb.icon || '⚡'} <b>${Aparatos.vatios(ws.reduce((s, w) => s + w, 0))} W</b>`;
+      } else {
+        const s = this._estado(lb.entity), x = this._w(lb.entity); if (x == null) return '';
+        const temp = s.attributes.device_class === 'temperature' || /°/.test(s.attributes.unit_of_measurement || '');
+        txt = `${lb.icon || (temp ? '🌡️' : '')} <b>${temp ? num(x) + '°' : `${num(x, x < 10 ? 1 : 0)} ${esc(s.attributes.unit_of_measurement || '')}`}</b>`;
+      }
+      return `<div class="et" style="left:${((u - r[0]) / (r[2] - r[0])) * 100}%;top:${((v - r[1]) / (r[3] - r[1])) * 100}%">${txt}</div>`;
+    }).join('');
+    this._poner('.ets', ets);
+  }
+
+  _pintarElectro(M) {
+    const hoy0 = new Date(); hoy0.setHours(0, 0, 0, 0);
+    const tiles = (this._config.appliances || []).map((id) => {
+      const a = this._listaAparatos.find((x) => x.id === id);
+      const ic = TIPO_ICONO[a ? a.tipo : id] || '🔌';
+      if (!a) return `<div class="ap gris"><div class="n">${ic} ${esc(id.charAt(0).toUpperCase() + id.slice(1))}</div><div class="e">Sin medidor</div>
+        <div class="barra"></div><div class="d">falta su Shelly</div></div>`;
+      const w = (a.potencia || []).reduce((s, e) => s + (this._w(e) || 0), 0), on = w > (a.umbral ?? 5);
+      const kwh = M ? M.kwhAparato(a, +hoy0, Date.now()) : null;
+      let estado = on ? 'En marcha' : 'En reposo', clase = on ? 'on' : '', barra = 0, color = '', det = `${Aparatos.vatios(w)} W`;
+      if (a.ciclos) {
+        const cs = M ? M.ciclos(a) : [], u = cs[cs.length - 1];
+        if (u && u.enCurso) {
+          const pas = cs.filter((x) => !x.enCurso).map((x) => x.fin - x.inicio).sort((x, y) => x - y);
+          const tipico = pas.length ? pas[Math.floor(pas.length / 2)] : 120 * 60e3, hecho = Date.now() - u.inicio;
+          const queda = tipico - hecho;
+          estado = queda > 5 * 60e3 ? `Queda ~${duracion(queda)}` : 'Terminando'; clase = 'on'; barra = Math.min(1, hecho / tipico);
+          det = `empezó ${hhmm(u.inicio)} · ${Energia.kwh(u.wh / 1000)}`;
+        } else if (on) { estado = a.tipo === 'lavavajillas' || a.tipo === 'lavadora' ? 'Lavando' : 'En marcha'; }
+        else if (u) det = `último ${hhmm(u.fin)}${+u.fin < +hoy0 ? (+u.fin >= +hoy0 - DIA ? ' (ayer)' : ' (' + new Date(u.fin).toLocaleDateString('es-ES', { weekday: 'short' }).replace('.', '') + ')') : ''} · ${duracion(u.fin - u.inicio)}`;
+        else det = 'sin lavados en 7 días';
+      } else if (a.motor) {
+        const m = M ? M.motor(a) : null;
+        if (a.tipo === 'nevera') {
+          estado = m && m.horas >= 6 && m.parte < 0.03 ? '¡Revisar!' : 'Normal'; clase = estado === 'Normal' ? '' : 'mal'; color = 'frio';
+        } else color = 'calor';
+        barra = m ? m.parte : 0;
+        det = [a.tipo === 'nevera' ? '' : `${Aparatos.vatios(w)} W`, m ? `${a.tipo === 'nevera' ? 'motor' : 'en marcha'} ${Math.round(m.parte * 100)} %` : '',
+          kwh != null ? `hoy ${Energia.kwh(kwh)}` : ''].filter(Boolean).join(' · ') || '—';
+        if (a.tipo !== 'nevera') estado = on ? 'En marcha' : 'En reposo';
+      }
+      return `<div class="ap" data-acc="info" data-e="${esc(a.info || (a.potencia || [])[0] || '')}"><div class="n">${ic} ${esc(a.nombre)}</div>
+        <div class="e ${clase}">${estado}</div><div class="barra"><i class="${color}" style="width:${Math.round(barra * 100)}%"></i></div><div class="d">${det}</div></div>`;
+    }).join('');
+    this._poner('.elec', `<h2>Electrodomésticos</h2><div class="rej">${tiles}</div>`);
+  }
+
+  _pintarEnergiaHoy(M) {
+    if (!M) { this._poner('.en', '<h2>Energía hoy</h2><div class="s">Cargando…</div>'); return; }
+    const r = M.resumen('hoy'), bs = M.barras('hoy');
+    const w = M.lista.reduce((s, x) => s + M.vatiosAhora(x), 0) + r.fondoW;
+    const max = Math.max(0.05, ...bs.map((b) => Object.values(b.partes).reduce((s, x) => s + x, 0)));
+    const barras = bs.map((b) => { const f = b.partes.fondo || 0, tot = Object.values(b.partes).reduce((s, x) => s + x, 0);
+      return `<div class="h"><i class="f" style="height:${(f / max) * 100}%"></i><i class="m" style="height:${((tot - f) / max) * 100}%"></i></div>`; }).join('');
+    const top = r.filas.filter((f) => f.kwh > 0).slice(0, 3).map((f) => `<div><span>${esc(f.nombre)}</span><span>${Energia.euros(f.eur, 2)}</span></div>`).join('');
+    this._poner('.en', `<h2>Energía hoy</h2><div class="gr" data-acc="energia"><b>${Energia.euros(r.total, 2)}</b>
+      <span>${Energia.kwh(r.kwh)} · ${Math.round(w)} W ahora · rayado = fondo sin medir</span></div>
+      <div class="horas" data-acc="energia">${barras}</div><div class="top3">${top}</div>`);
+  }
+
+  _pintarAhora() {
+    const C = this._config, tv = this._estado(C.tv), con = this._estado(C.console);
+    const encendida = (s) => s && !['off', 'standby', 'unavailable', 'unknown'].includes(s.state);
+    const tvAp = this._listaAparatos.find((a) => a.tipo === 'tele');
+    const wTv = tvAp ? (tvAp.potencia || []).reduce((s, e) => s + (this._w(e) || 0), 0) : null;
+    let bloqueTv = '';
+    if (C.tv) {
+      const on = encendida(tv), a = on ? tv.attributes : {}, fuente = a.source || '';
+      const juego = encendida(con) && con.attributes.media_title && (!on || /playstation|ps5|hdmi/i.test(fuente));
+      let pic, titulo, sub;
+      if (juego) {
+        pic = con.attributes.entity_picture; titulo = esc(con.attributes.media_title);
+        sub = `PS5 · desde las ${hhmm(con.last_changed)}`;
+      } else if (on) {
+        pic = a.entity_picture; titulo = esc(fuente || 'Encendida');
+        sub = `${/live tv|tdt/i.test(fuente) && a.media_title ? esc(a.media_title) + ' · ' : ''}desde las ${hhmm(tv.last_changed)}`;
+      } else { titulo = 'Tele apagada'; sub = wTv != null ? `${Aparatos.vatios(wTv)} W en espera` : ''; }
+      if ((on || juego) && wTv != null) sub += ` · ${Aparatos.vatios(wTv)} W`;
+      const icono = pic ? `<div class="app" style="background-image:url('${esc(pic)}')"></div>` : `<div class="app">${on || juego ? esc((titulo || '?').charAt(0)) : '📺'}</div>`;
+      const chips = (C.tv_apps || []).map((x) => { const n = typeof x === 'string' ? x : x.source, et = typeof x === 'string' ? x : (x.name || x.source);
+        return `<span class="chip${on && fuente === n ? ' on' : ''}" ${on ? `data-acc="fuente" data-s="${esc(n)}"` : ''}>${esc({ 'Live TV': 'TDT', 'PlayStation 5': 'PS5' }[et] || et)}</span>`; }).join('');
+      bloqueTv = `<div class="tv" data-acc="info" data-e="${esc(C.tv)}">${icono}<div><div class="t">${titulo}${on || juego ? '<span class="vivo">● en la tele</span>' : ''}</div><div class="s">${sub}</div></div></div>
+        ${chips ? `<div class="chips${on ? '' : ' apagado'}">${chips}</div>` : ''}`;
+    }
+    // música: lo que suena (o lo último en pausa)
+    const jug = (C.music || []).map((e) => { const s = this._estado(e); return s && { ...s, entity_id: e }; }).filter(Boolean);
+    const m = jug.find((s) => s.state === 'playing') || jug.find((s) => s.state === 'paused' && s.attributes.media_title);
+    let bloqueM;
+    if (m) {
+      const a = m.attributes, art = a.entity_picture;
+      bloqueM = `<div class="musica"><div class="art"${art ? ` style="background-image:url('${esc(art)}')"` : ''}>${art ? '' : '♪'}</div>
+        <div style="min-width:0"><div class="t">${esc(a.media_title || 'Sonando')}</div><div class="s">${esc([a.media_artist, a.friendly_name, m.state === 'paused' ? 'en pausa' : ''].filter(Boolean).join(' · '))}</div></div></div>
+        <div class="ctrl"><span data-acc="mp" data-e="${m.entity_id}" data-s="media_previous_track">⏮</span>
+        <span class="p" data-acc="mp" data-e="${m.entity_id}" data-s="media_play_pause">${m.state === 'playing' ? '⏸' : '▶'}</span>
+        <span data-acc="mp" data-e="${m.entity_id}" data-s="media_next_track">⏭</span></div>`;
+    } else bloqueM = '<div class="musica"><div class="art">♪</div><div><div class="t">Nada sonando</div><div class="s">Echo y Sonos libres</div></div></div>';
+    const otros = [];
+    if (con && !(encendida(con) && con.attributes.media_title)) otros.push(`🎮 PS5 ${encendida(con) ? 'encendida' : 'apagada'}`);
+    for (const s of jug) if (s !== m) otros.push(`${/sonos|oficina/i.test(s.entity_id) ? '🔊' : '🔈'} ${esc((s.attributes.friendly_name || s.entity_id.split('.')[1].replace(/_/g, ' ')).replace(/ de jorge/i, ''))} ${s.state === 'playing' ? 'sonando' : 'libre'}`);
+    this._poner('.ahora', `<h2>Ahora</h2>${bloqueTv}${bloqueTv ? '<div class="sep"></div>' : ''}${bloqueM}${otros.length ? `<div class="otros">${otros.map((o) => `<span>${o}</span>`).join('')}</div>` : ''}`);
+  }
+
+  _pintarRobot() {
+    const C = this._config, v = this._estado(C.vacuum);
+    const habs = Object.entries(this._indice.habitaciones).filter(([k]) => !/bano|tendedero|distribuidor/.test(k));
+    const nom = (k, h) => this._nombreHab(k, h);
+    if (!v) {
+      this._poner('.robot', `<h2>Robot</h2><div class="top"><div class="ic">●</div><div><b>Aún sin robot</b><span class="s">Cuando esté en Home Assistant, aquí eliges las habitaciones</span></div></div>
+        <div class="chips">${habs.map(([k, h]) => `<span class="chip">${esc(nom(k, h))}</span>`).join('')}</div>`);
+      this._card.querySelector('.robot').classList.add('espera');
+      return;
+    }
+    this._card.querySelector('.robot').classList.remove('espera');
+    const EST = { cleaning: 'limpiando', docked: 'en la base', returning: 'volviendo a la base', paused: 'en pausa', idle: 'parado', error: 'con un error' };
+    const bat = v.attributes.battery_level;
+    const seg = C.vacuum_rooms || {};
+    const chips = habs.filter(([k]) => !Object.keys(seg).length || seg[k] != null).map(([k, h]) =>
+      `<span class="chip${this._habsRobot.has(k) ? ' on' : ''}" data-acc="robot-hab" data-h="${k}">${esc(nom(k, h))}</span>`).join('');
+    const n = this._habsRobot.size;
+    this._poner('.robot', `<h2>Robot</h2><div class="top" data-acc="info" data-e="${esc(C.vacuum)}"><div class="ic">●</div><div>
+      <b>${esc(v.attributes.friendly_name || 'Robot')} · ${EST[v.state] || esc(v.state)}</b><span class="s">${bat != null ? `batería ${bat} % · ` : ''}toca las habitaciones que quieras</span></div></div>
+      <div class="chips">${chips}</div>
+      <div class="botones"><span class="p" data-acc="robot-ir">${n ? `Limpiar ${n} ${n === 1 ? 'habitación' : 'habitaciones'}` : 'Limpiar todo'}</span><span data-acc="robot-base">A la base</span></div>`);
+  }
+
+  _pintarLuces() {
+    const on = this._lucesOn();
+    const porHab = {};
+    for (const l of on) (porHab[l.habitacion] || (porHab[l.habitacion] = [])).push(l);
+    const filas = Object.entries(porHab).map(([h, ls]) => {
+      const nombres = ls.map((l) => l.nombre);
+      const txt = nombres.length > 2 ? `${nombres.slice(0, 2).join(', ')} y ${nombres.length - 2} más` : nombres.join(' y ');
+      const hab = this._indice.habitaciones[h];
+      return `<div class="lfila" data-acc="apagar" data-e="${ls.map((l) => l.entidad).join(',')}"><span>💡 ${esc(this._nombreHab(h, hab))}</span><em>${esc(txt)}</em></div>`;
+    }).join('');
+    this._poner('.luces', `<h2>Luces encendidas · ${on.length}</h2>${filas || '<div class="s">Todo apagado</div>'}
+      ${on.length ? `<div class="botones"><span class="p" data-acc="apagar" data-e="${on.map((l) => l.entidad).join(',')}">Apagar ${on.length === 1 ? 'la luz' : 'todas'}</span></div>` : ''}`);
+  }
+
+  _accion(acc, d) {
+    const C = this._config, h = this._hass;
+    if (acc === 'energia' && C.energy) navegar(C.energy);
+    else if (acc === 'info' && d.e) this.dispatchEvent(new CustomEvent('hass-more-info', { detail: { entityId: d.e }, bubbles: true, composed: true }));
+    else if (acc === 'apagar') h.callService('light', 'turn_off', { entity_id: d.e.split(',') });
+    else if (acc === 'fuente') h.callService('media_player', 'select_source', { entity_id: C.tv, source: d.s });
+    else if (acc === 'mp') h.callService('media_player', d.s, { entity_id: d.e });
+    else if (acc === 'robot-hab') { if (this._habsRobot.has(d.h)) this._habsRobot.delete(d.h); else this._habsRobot.add(d.h); this._pintarRobot(); }
+    else if (acc === 'robot-base') h.callService('vacuum', 'return_to_base', { entity_id: C.vacuum });
+    else if (acc === 'robot-ir') {
+      const seg = C.vacuum_rooms || {}, ids = [...this._habsRobot].map((k) => seg[k]).filter((x) => x != null);
+      if (ids.length) h.callService('vacuum', 'send_command', { entity_id: C.vacuum, command: 'app_segment_clean', params: [{ segments: ids, repeat: 1 }] });
+      else h.callService('vacuum', 'start', { entity_id: C.vacuum });
+      this._habsRobot.clear(); this._pintarRobot();
+    }
+  }
+}
+HomePanelCard.prototype._kioskoActivo = Home3dCard.prototype._kioskoActivo;
+HomePanelCard.prototype._kiosko = Home3dCard.prototype._kiosko;
+HomePanelCard.prototype._iniciarEnergia = Home3dCard.prototype._iniciarEnergia;
+HomePanelCard.prototype._entidadTiempo = Home3dCard.prototype._entidadTiempo;
+HomePanelCard.prototype._imagenFondo = HomeEnergyCard.prototype._imagenFondo;
+
 customElements.define('home-3d-card', Home3dCard);
 customElements.define('home-energy-card', HomeEnergyCard);
+customElements.define('home-panel-card', HomePanelCard);
 window.customCards = window.customCards || [];
+window.customCards.push({ type: 'home-panel-card', name: 'Panel de la casa', description: 'Resumen vertical: tiempo, electrodomésticos, energía, tele y música, robot y luces' });
 window.customCards.push({ type: 'home-3d-card', name: 'Home 3D (diorama)', description: 'Diorama de la casa con el sol y las luces reales' });
 window.customCards.push({ type: 'home-energy-card', name: 'Energía de la casa', description: 'Coste de cada aparato con la tarifa de la luz' });
 console.info(`%c home-3d-card ${VERSION} `, 'background:#ffc46b;color:#222;border-radius:3px');

@@ -63,6 +63,12 @@
       "nota": "Shelly Plug M «Lavavajillas» (192.168.1.109). Un lavado = tramos de más de 15 W separados por pausas de menos de 30 min."
     },
     {
+      "id": "caldera", "nombre": "Caldera", "tipo": "caldera",
+      "potencia": ["sensor.caldera_potencia"], "umbral": 20, "info": "sensor.caldera_potencia",
+      "motor": { "umbral": 20 },
+      "nota": "Shelly Plug M «Caldera» (192.168.1.111, el medidor itinerante desde el 1 dic 2026): siempre encendido (initial_state on + auto_on 60 s); el interruptor está oculto en HA. `motor` = parte del tiempo con la bomba/quemador en marcha."
+    },
+    {
       "id": "luces_salon", "nombre": "Luces", "grupo": "Luces (25)", "tipo": "luces", "habitacion": "salon", "calculado": true,
       "potencia": ["sensor.luz_tele_izquierda_potencia", "sensor.luz_tele_derecha_potencia", "sensor.luz_sofa_1_potencia", "sensor.luz_sofa_2_potencia", "sensor.luz_sofa_3_potencia"]
     },

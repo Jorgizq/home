@@ -11,7 +11,7 @@ Rama de trabajo: `claude/intelligent-hypatia-tapfw6` (`main` solo tiene el escan
 - ✅ Áreas creadas en HA (planta "Vivienda"); ids en `layout.json` (`area_ha_id`)
 - ✅ Tarjeta `ha/home-3d-card.js` v0.5.0 (`kiosk: <usuario>` oculta barra y menú sin HACS; encaja en pantalla `fit`; tono 2200–4000 K; panel con brillo y temperatura; pulsación larga = ventana de HA) (sol, luces con fundido, iconos, panel, tiempo, hora dorada/azul, hojas, murciélagos, aviones, golondrinas)
 - ✅ HA enlazado al repo: clon parcial en `/config/www/diorama`; actualizar con `git -C www/diorama pull`
-  y subir `?v=` del recurso `/local/diorama/ha/home-3d-card.js` cuando cambie la tarjeta (va por `?v=14`)
+  y subir `?v=` del recurso `/local/diorama/ha/home-3d-card.js` cuando cambie la tarjeta (va por `?v=15`)
 - ✅ Tablet en la pared (Samsung Galaxy Tab, Android): usuario `tablet`, app de HA, `kiosk: tablet`, `fit: cover`,
   pantalla activa y app fijada (pasos en `ha/INSTALAR.md`)
 - ✅ Dispositivos de HA revisados (nov 2026): 24 TRADFRI (DIRIGERA por Matter), 6 mandos, Denon AVR-X1400H (salón),
@@ -52,6 +52,13 @@ Rama de trabajo: `claude/intelligent-hypatia-tapfw6` (`main` solo tiene el escan
   página de energía: tonos crema, pastillas y paneles claros. El suelo gris oscuro de los renders se pinta en crema en
   el navegador con la máscara `render/salida/suelo.png` (`python tools/suelo.py`: proyecta la planta + muros de 18 cm
   hasta el corte con la cámara de los iconos, sin Blender); las sombras quedan en un crema más oscuro. De noche, igual que antes.
+- ✅ Tarjeta v0.11.0: `custom:home-panel-card`, panel de la casa para la tablet en vertical (vista `panel` del panel
+  `dashboard-diorama`; en horizontal se reparte en tres columnas y todo se escala para caber en la pantalla): saludo y tiempo,
+  pastillas (luces, W ahora, € hoy, trabajando, en casa), diorama pequeño solo para mirar, electrodomésticos (lavavajillas con
+  tiempo restante, nevera, caldera, lavadora), energía de hoy, «Ahora» (app de la tele con su icono, atajos de fuentes, PS5,
+  música con mandos), robot (espera a `vacuum:`) y luces encendidas. Netflix/Prime/HBO no dan el título a HA: solo la app.
+- ✅ Caldera medida (1 dic 2026): el Shelly itinerante (192.168.1.111) ahora es «Caldera» (`sensor.caldera_potencia` / `_energia`,
+  interruptor oculto, `initial_state: on` + `auto_on` 60 s). Entrada `caldera` en `casa/aparatos.json` (`motor` = parte del día en marcha).
 - ⏳ Siguiente: contador de toda la casa (Shelly EM o Datadis → `total_energy`); válvulas IKEA LILJEBAGGE (temperatura por habitación) cuando salgan en España.
 
 ## Cómo trabajar desde el escritorio
@@ -74,7 +81,7 @@ Rama de trabajo: `claude/intelligent-hypatia-tapfw6` (`main` solo tiene el escan
 | `casa/modelo.py` | Construye la escena desde layout.json y renderiza (Blender como módulo `bpy` 5.2.3) |
 | `render/casa.blend` + `render/renderizar.py` | Escena lista + script que genera todas las imágenes y `indice.json` (reanudable; `--solo`, `--max`, `--muestras`) |
 | `render/salida/` | Imágenes publicadas que lee la tarjeta + `indice.json` (posiciones en imagen de luces/habitaciones, vectores de cámara) |
-| `ha/home-3d-card.js` | Tarjeta Lovelace `custom:home-3d-card` (config: `path`, opcionales `sun`, `weather`, `icons`, `rooms`, `effects`) |
+| `ha/home-3d-card.js` | Tarjetas Lovelace `custom:home-3d-card` (diorama), `custom:home-energy-card` (energía) y `custom:home-panel-card` (panel vertical); la configuración de cada una está en su comentario |
 | `ha/INSTALAR.md`, `ha/ACTUALIZAR.md` | Instalación y actualización en HA |
 | `tools/suelo.py` | Máscara del suelo alrededor de la casa (`render/salida/suelo.png`) para el tema claro |
 | `tools/escaneo/` | Scripts del escaneo (rejillas, alzados, vista cenital, techo, mapa de luces) |
