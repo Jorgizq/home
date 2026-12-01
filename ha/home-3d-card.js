@@ -33,9 +33,10 @@
  *                          #   Para editar el panel en ese dispositivo, añade ?editar a la dirección.
  *   theme: auto            # auto = tonos crema claros de día y oscuros de noche · light · dark
  *                          # (también en custom:home-energy-card)
+ *   vacuum: vacuum.roborock   # el robot moviéndose por el diorama mientras limpia (Roborock; calibración en aparatos.json)
  * Tocar la pastilla del tiempo (abajo a la izquierda) prueba los efectos aunque no esté lloviendo.
  */
-const VERSION = '0.11.0';
+const VERSION = '0.12.0';
 
 // Tema claro: ¿de día? (sol por encima del horizonte), salvo que la configuración fuerce uno.
 const temaClaro = (config, el) => (config.theme === 'light' || ((config.theme || 'auto') === 'auto' && el > 0));
@@ -107,6 +108,7 @@ class Home3dCard extends HTMLElement {
     this._kiosko();
     if (!this._indice) return;
     this._pintarTemperaturas();
+    if (this._robotMapa) this._robotMapa.poner(hass, this._config.vacuum);
     if (this._pastillaEnergia) {
       this._iniciarEnergia();
       if (Date.now() - (this._energiaPintada || 0) > 30e3) this._pintarEnergia();
@@ -213,7 +215,7 @@ class Home3dCard extends HTMLElement {
       this._listaAparatos = [];
       if (this._config.devices !== false) {
         const ra = await fetch(`${this._path}aparatos.json?v=${VERSION}`, { cache: 'no-cache' }).catch(() => null);
-        if (ra && ra.ok) this._listaAparatos = (await ra.json()).aparatos || [];
+        if (ra && ra.ok) { const j = await ra.json(); this._listaAparatos = j.aparatos || []; this._calibRobot = j.robot || null; }
       }
     } catch (e) {
       this._escena.innerHTML = `<div class="aviso">No encuentro ${this._path}indice.json</div>`;
@@ -237,6 +239,7 @@ class Home3dCard extends HTMLElement {
     this._cvLuces.width = Math.round(w * fz); this._cvLuces.height = Math.round(h * fz);
     this._escena.appendChild(this._cvLuces);
     this._dibujoAparatos = this._listaAparatos.length ? new Aparatos(this._escena, this._listaAparatos, this._indice.camara) : null;
+    this._robotMapa = this._config.vacuum && this._calibRobot ? new RobotEnMapa(this._escena, this._calibRobot) : null;
     if (this._config.effects) {
       this._clima = new Clima(this._escena, this._indice);
       this._pastilla = document.createElement('button'); this._pastilla.className = 'tiempo';
@@ -1206,6 +1209,100 @@ class Aparatos {
 }
 
 /*
+ * El robot aspirador moviéndose por el diorama. Mientras limpia (o vuelve a la base) pide su posición cada 3 s
+ * (servicio roborock.get_vacuum_current_position, en mm de su mapa), la pasa a la imagen con la homografía de
+ * render/salida/aparatos.json («robot.h», la calcula tools/aparatos.py) y la anima entre lecturas. Lo que ya ha
+ * recorrido queda como una franja clara. En la base no se dibuja nada.
+ */
+const ROBOT_ACTIVO = ['cleaning', 'returning', 'paused', 'error'];
+class RobotEnMapa {
+  constructor(contenedor, calib, opciones = {}) {
+    this.h = calib.h; this.min = opciones.min || 0;  // radio mínimo en px de pantalla (el diorama pequeño del panel)
+    this.cv = document.createElement('canvas'); this.cv.className = 'robotcv';
+    Object.assign(this.cv.style, { position: 'absolute', inset: '0', width: '100%', height: '100%', pointerEvents: 'none', mixBlendMode: 'normal' });
+    contenedor.appendChild(this.cv);
+    this.x = this.cv.getContext('2d');
+    this.rastro = []; this.desde = null; this.hasta = null; this.tLectura = 0; this.estado = null;
+  }
+
+  uv(x, y) { const h = this.h, w = h[2][0] * x + h[2][1] * y + h[2][2]; return [(h[0][0] * x + h[0][1] * y + h[0][2]) / w, (h[1][0] * x + h[1][1] * y + h[1][2]) / w]; }
+
+  poner(hass, entidad) {
+    this.hass = hass; this.ent = entidad;
+    const s = entidad && hass.states[entidad], activo = !!s && ROBOT_ACTIVO.includes(s.state);
+    this.estado = s ? s.state : null;
+    if (activo && !this._timer) {
+      this._leer(); this._timer = setInterval(() => this._leer(), 3000);
+      this._animar();
+    } else if (!activo && this._timer) {
+      clearInterval(this._timer); this._timer = null;
+      this.rastro = []; this.desde = this.hasta = null;
+      cancelAnimationFrame(this._raf); this._raf = null;
+      this.x.clearRect(0, 0, this.cv.width, this.cv.height);
+    }
+  }
+
+  async _leer() {
+    if (document.hidden || !this.hass) return;
+    try {
+      const r = await this.hass.callWS({ type: 'call_service', domain: 'roborock', service: 'get_vacuum_current_position',
+        target: { entity_id: this.ent }, return_response: true });
+      const p = r && r.response && r.response[this.ent];
+      if (!p || p.x == null) return;
+      const q = [p.x, p.y];
+      this.desde = this.actual() || q; this.hasta = q; this.tLectura = performance.now();
+      const u = this.rastro[this.rastro.length - 1];
+      if (!u || Math.hypot(u[0] - q[0], u[1] - q[1]) > 60) this.rastro.push(q);
+      if (this.rastro.length > 3000) this.rastro.splice(0, 1000);
+    } catch (e) { /* sin posición (robot dormido o sin red): se queda donde estaba */ }
+  }
+
+  actual() {  // posición animada (mm) entre las dos últimas lecturas
+    if (!this.hasta) return null;
+    const k = Math.min(1, (performance.now() - this.tLectura) / 3000);
+    return [this.desde[0] + (this.hasta[0] - this.desde[0]) * k, this.desde[1] + (this.hasta[1] - this.desde[1]) * k];
+  }
+
+  _animar() {
+    const paso = () => { this._dibujar(); this._raf = this._timer ? requestAnimationFrame(paso) : null; };
+    if (!this._raf) this._raf = requestAnimationFrame(paso);
+  }
+
+  _dibujar() {
+    const cv = this.cv, r = cv.getBoundingClientRect(); if (!r.width) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1), escala = Math.min(1, 1400 / r.width) * dpr;
+    const W = Math.round(r.width * escala), H = Math.round(r.height * escala);
+    if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+    const c = this.x; c.clearRect(0, 0, W, H);
+    const p = this.actual(); if (!p) return;
+    const px = (q) => { const [u, v] = this.uv(q[0], q[1]); return [u * W, v * H]; };
+    const [rx0] = px(p), [rx1] = px([p[0] + 350, p[1]]), [, ry1] = px([p[0], p[1] + 350]), [, ry0] = px(p);
+    let ancho = Math.hypot(rx1 - rx0, ry1 - ry0) || W / 60;  // 35 cm de robot, en píxeles
+    ancho = Math.max(ancho, this.min * 2 * escala);
+    // recorrido: franja clara del ancho del robot
+    if (this.rastro.length > 1) {
+      c.save(); c.lineCap = 'round'; c.lineJoin = 'round';
+      c.beginPath(); this.rastro.concat([p]).forEach((q, i) => { const [x, y] = px(q); if (i) c.lineTo(x, y); else c.moveTo(x, y); });
+      c.strokeStyle = 'rgba(255,240,214,0.30)'; c.lineWidth = ancho * 0.9; c.stroke();
+      c.strokeStyle = 'rgba(255,255,255,0.35)'; c.lineWidth = Math.max(1, ancho / 14); c.stroke();
+      c.restore();
+    }
+    const [x, y] = px(p), a = ancho / 2, b = a * 0.62, t = performance.now() / 1000;
+    c.save();
+    c.fillStyle = 'rgba(0,0,0,0.28)'; c.filter = `blur(${Math.max(1, a / 4)}px)`;
+    c.beginPath(); c.ellipse(x, y + b * 0.45, a * 1.08, b * 1.05, 0, 0, Math.PI * 2); c.fill(); c.filter = 'none';
+    const pulso = 1.35 + 0.25 * Math.sin(t * 3.2);  // anillo naranja que late
+    c.strokeStyle = `rgba(255,160,40,${this.estado === 'paused' ? 0.45 : 0.85})`; c.lineWidth = Math.max(1.5, a / 5);
+    c.beginPath(); c.ellipse(x, y, a * pulso, b * pulso, 0, 0, Math.PI * 2); c.stroke();
+    const g = c.createLinearGradient(0, y - b, 0, y + b); g.addColorStop(0, '#ffffff'); g.addColorStop(1, '#dcd8d2');
+    c.fillStyle = g; c.strokeStyle = '#b9b3ab'; c.lineWidth = Math.max(1, a / 12);
+    c.beginPath(); c.ellipse(x, y, a, b, 0, 0, Math.PI * 2); c.fill(); c.stroke();
+    c.fillStyle = '#e6e2dc'; c.beginPath(); c.ellipse(x, y - b * 0.35, a * 0.32, b * 0.3, 0, 0, Math.PI * 2); c.fill(); c.stroke();
+    c.restore();
+  }
+}
+
+/*
  * Energía: cuánto cuesta cada aparato con la tarifa de la luz.
  * Lo medido sale de las estadísticas de HA (sensores *_energia de las regletas); la tele se estima con las
  * horas que está encendida y los Echo con un consumo fijo; el «fondo sin medir» es lo que la casa gasta
@@ -1765,7 +1862,8 @@ HomeEnergyCard.prototype._kiosko = Home3dCard.prototype._kiosko;
  *   music: [media_player.echo_show_de_jorge, media_player.echo_dot_de_jorge, media_player.oficina_oficina]
  *   appliances: [lavavajillas, nevera, caldera, lavadora]   # ids de aparatos.json; los que no estén salen «sin medidor»
  *   room_names: { dormitorio_2: Paula }   # nombres cortos de habitación (robot y luces)
- *   vacuum: vacuum.roborock            # opcional (sin él, la tarjeta del robot espera)
+ *   vacuum: vacuum.roborock            # opcional (sin él, la tarjeta del robot espera). «Limpiar…» deja elegir toda la casa o
+ *                                      # habitaciones y el modo (aspirar/fregar); mientras limpia, el robot se mueve por el diorama
  *   vacuum_rooms: { salon: 16, cocina: 17 }   # segmento del robot de cada habitación (limpiar por habitaciones)
  *   labels:                            # etiquetas sobre el diorama pequeño
  *     - { entity: sensor.echo_dot_de_jorge_temperatura, room: salon }
@@ -1775,6 +1873,20 @@ HomeEnergyCard.prototype._kiosko = Home3dCard.prototype._kiosko;
 const ICONO_TIEMPO = { sunny: '☀️', 'clear-night': '🌙', partlycloudy: '⛅', cloudy: '☁️', rainy: '🌧️', pouring: '🌧️',
   'lightning-rainy': '⛈️', lightning: '🌩️', snowy: '❄️', 'snowy-rainy': '🌨️', fog: '🌫️', hail: '🌨️', windy: '💨', exceptional: '⚠️' };
 const TIPO_ICONO = { lavavajillas: '🍽️', lavadora: '🧺', nevera: '🧊', caldera: '🔥', secadora: '🌀', horno: '♨️' };
+// El robot delante de su base (torre blanca con los depósitos), como en los paneles de Roborock.
+const ICONO_ROBOT = `<svg class="ic" viewBox="0 0 80 80" aria-hidden="true"><defs>
+  <linearGradient id="rb1" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#e4e1dc"/></linearGradient>
+  <linearGradient id="rb2" x1="0" x2="1"><stop offset="0" stop-color="#f4f2ee"/><stop offset="1" stop-color="#d9d5cf"/></linearGradient></defs>
+  <ellipse cx="40" cy="73" rx="30" ry="4.5" fill="#000" opacity=".12"/>
+  <rect x="22" y="6" width="36" height="58" rx="7" fill="url(#rb2)" stroke="#cfcac3"/>
+  <rect x="27" y="11" width="26" height="15" rx="4" fill="#3a3a3c"/><rect x="29.5" y="13.5" width="21" height="2" rx="1" fill="#6b6b70"/>
+  <circle cx="40" cy="31.5" r="1.6" fill="#7fd27f"/>
+  <rect x="27" y="36" width="10" height="14" rx="3" fill="#e9e6e1" stroke="#d6d1ca"/><rect x="43" y="36" width="10" height="14" rx="3" fill="#e9e6e1" stroke="#d6d1ca"/>
+  <path d="M33 39v7M47 39v7" stroke="#8fc7ef" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M14 66 Q16 60 24 60 H56 Q64 60 66 66 Z" fill="#dedad4" stroke="#cfcac3"/>
+  <ellipse cx="40" cy="64" rx="22" ry="8.5" fill="url(#rb1)" stroke="#c9c4bd"/><ellipse cx="40" cy="62.5" rx="22" ry="7.5" fill="#fbfaf8"/>
+  <ellipse cx="40" cy="58.8" rx="6.5" ry="2.8" fill="#e8e5e0" stroke="#cfcac3"/></svg>`;
+const MODOS_ROBOT = [['vac_and_mop', 'Aspirar y fregar'], ['vacuum', 'Solo aspirar'], ['mop', 'Solo fregar']];
 const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const num = (x, d = 1) => Number(x).toLocaleString('es-ES', { minimumFractionDigits: d, maximumFractionDigits: d });
 const hhmm = (t) => new Date(t).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
@@ -1797,9 +1909,11 @@ class HomePanelCard extends HTMLElement {
     this._kiosko();
     if (!this._indice) return;
     this._iniciarEnergia();
+    if (this._robotMapa) this._robotMapa.poner(hass, this._config.vacuum);
     // repinta si cambia algo que se ve (estados, títulos) y, como mucho cada 15 s, por los vatios
     const C = this._config, S = hass.states;
     const ids = [C.tv, C.console, C.vacuum, C.person, C.inside, this._entidadTiempo(), ...C.music,
+      ...['current_room', 'clean_percent', 'cleaning_area', 'vacuum_error', 'cleaning_mode'].map((k) => this._robotEnt(k)),
       ...this._indice.luces.filter((l) => l.entidad).map((l) => l.entidad)].filter(Boolean);
     const firma = ids.map((e) => { const s = S[e]; if (!s) return ''; const a = s.attributes;
       return `${s.state}|${a.source || ''}|${a.media_title || ''}|${a.temperature ?? ''}|${a.brightness || ''}`; }).join(';')
@@ -1883,11 +1997,21 @@ class HomePanelCard extends HTMLElement {
       .ctrl span { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: var(--chip); font-size: 13px; }
       .ctrl span.p { background: linear-gradient(180deg, #ffc15a, #f29a1f); color: #2b1a05; box-shadow: 0 3px 10px rgba(242,154,31,.35); }
       .otros { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--linea); font-size: 12.5px; color: var(--suave); }
-      .robot .top { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
-      .robot .ic { width: 40px; height: 40px; border-radius: 50%; background: #fff; box-shadow: inset 0 0 0 3px #e7ded2, 0 3px 10px rgba(120,92,55,.15);
-                   display: grid; place-items: center; font-size: 16px; color: #2b2723; flex: none; }
+      .robot .top { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; }
+      .robot .ic { width: 58px; height: 58px; flex: none; }
       .robot .top b { display: block; font-size: 15px; }
+      .robot .bat { display: inline-block; margin-top: 4px; background: var(--chip); border-radius: 999px; padding: 2px 8px; font-size: 11.5px; color: var(--suave); }
       .robot.espera .chips { opacity: .5; }
+      .robot .opc { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+      .robot .opc div { background: var(--sub); border-radius: 14px; padding: 10px; box-shadow: var(--sombra); }
+      .robot .opc div b { display: block; font-size: 13.5px; margin-top: 3px; } .robot .opc div span { font-size: 11.5px; color: var(--suave); }
+      .robot .opc div.on { box-shadow: inset 0 0 0 2px #f29a1f; }
+      .robot .modo { display: flex; gap: 4px; margin-top: 10px; background: var(--chip); border-radius: 12px; padding: 3px; }
+      .robot .modo span { flex: 1; text-align: center; font-size: 12px; padding: 6px 0; border-radius: 9px; color: var(--suave); white-space: nowrap; }
+      .robot .modo span.on { background: var(--sub); color: var(--txt); font-weight: 600; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+      .robot .dato { display: flex; justify-content: space-between; font-size: 12px; color: var(--suave); }
+      .botones span.d { background: #2b2723; color: #fff; font-weight: 600; } ha-card:not(.claro) .botones span.d { background: #f3f0ea; color: #1a1d24; }
+      .botones span.no { opacity: .45; pointer-events: none; }
       .botones { display: flex; gap: 6px; margin-top: 10px; }
       .botones span { flex: 1; text-align: center; padding: 9px 0; border-radius: 12px; background: var(--chip); font-size: 13px; white-space: nowrap; }
       .botones span.p { background: linear-gradient(180deg, #ffc15a, #f29a1f); color: #2b1a05; font-weight: 600; }
@@ -1908,7 +2032,8 @@ class HomePanelCard extends HTMLElement {
       const [ri, ra] = await Promise.all([fetch(`${this._path}indice.json?v=${VERSION}`, { cache: 'no-cache' }),
         fetch(`${this._path}aparatos.json?v=${VERSION}`, { cache: 'no-cache' })]);
       this._indice = await ri.json();
-      this._listaAparatos = ra.ok ? ((await ra.json()).aparatos || []) : [];
+      const ja = ra.ok ? await ra.json() : {};
+      this._listaAparatos = ja.aparatos || []; this._calibRobot = ja.robot || null;
     } catch (e) { this._card.innerHTML = `<div class="aviso">No encuentro ${esc(this._path)}indice.json</div>`; return; }
     const cab = this._config.header ?? 'var(--header-height, 56px)';
     this._card.style.setProperty('--cabecera', typeof cab === 'number' ? `${cab}px` : cab);
@@ -1923,6 +2048,7 @@ class HomePanelCard extends HTMLElement {
     Object.assign(lz.style, { left: `${(-r[0] / (r[2] - r[0])) * 100}%`, top: `${(-r[1] / (r[3] - r[1])) * 100}%`,
       width: `${100 / (r[2] - r[0])}%`, height: `${100 / (r[3] - r[1])}%` });
     this._cv = lz.querySelector('canvas'); this._cv.width = 640; this._cv.height = Math.round((640 * H) / W);
+    this._robotMapa = this._config.vacuum && this._calibRobot ? new RobotEnMapa(lz, this._calibRobot, { min: 7 }) : null;
     this._kioskoAplicado = undefined; this._firma = ''; this._html = {};
     if (this._hass) this.hass = this._hass;
   }
@@ -2137,27 +2263,78 @@ class HomePanelCard extends HTMLElement {
     this._poner('.ahora', `<h2>Ahora</h2>${bloqueTv}${bloqueTv ? '<div class="sep"></div>' : ''}${bloqueM}${otros.length ? `<div class="otros">${otros.map((o) => `<span>${o}</span>`).join('')}</div>` : ''}`);
   }
 
+  // Entidad del mismo aparato que el robot (o su base) por su clave de traducción: current_room, clean_percent…
+  _robotEnt(clave) {
+    const C = this._config, E = this._hass && this._hass.entities; if (!C.vacuum || !E || !E[C.vacuum]) return null;
+    this._robotCache = this._robotCache || {};
+    if (!this._robotCache[clave]) {
+      const dev = E[C.vacuum].device_id, disp = this._hass.devices || {};
+      const mios = Object.values(E).filter((e) => e.device_id === dev || (disp[e.device_id] && disp[e.device_id].via_device_id === dev));
+      const e = clave === 'battery' ? mios.find((x) => (this._hass.states[x.entity_id] || { attributes: {} }).attributes.device_class === 'battery')
+        : mios.find((x) => x.translation_key === clave);
+      this._robotCache[clave] = e ? e.entity_id : null;
+    }
+    return this._robotCache[clave];
+  }
+
   _pintarRobot() {
-    const C = this._config, v = this._estado(C.vacuum);
+    const C = this._config, v = this._estado(C.vacuum), card = this._card.querySelector('.robot');
     const habs = Object.entries(this._indice.habitaciones).filter(([k]) => !/bano|tendedero|distribuidor/.test(k));
     const nom = (k, h) => this._nombreHab(k, h);
     if (!v) {
-      this._poner('.robot', `<h2>Robot</h2><div class="top"><div class="ic">●</div><div><b>Aún sin robot</b><span class="s">Cuando esté en Home Assistant, aquí eliges las habitaciones</span></div></div>
+      this._poner('.robot', `<h2>Robot</h2><div class="top">${ICONO_ROBOT}<div><b>Aún sin robot</b><span class="s">Cuando esté en Home Assistant, aquí eliges las habitaciones</span></div></div>
         <div class="chips">${habs.map(([k, h]) => `<span class="chip">${esc(nom(k, h))}</span>`).join('')}</div>`);
-      this._card.querySelector('.robot').classList.add('espera');
+      card.classList.add('espera');
       return;
     }
-    this._card.querySelector('.robot').classList.remove('espera');
-    const EST = { cleaning: 'limpiando', docked: 'en la base', returning: 'volviendo a la base', paused: 'en pausa', idle: 'parado', error: 'con un error' };
-    const bat = v.attributes.battery_level;
-    const seg = C.vacuum_rooms || {};
-    const chips = habs.filter(([k]) => !Object.keys(seg).length || seg[k] != null).map(([k, h]) =>
-      `<span class="chip${this._habsRobot.has(k) ? ' on' : ''}" data-acc="robot-hab" data-h="${k}">${esc(nom(k, h))}</span>`).join('');
-    const n = this._habsRobot.size;
-    this._poner('.robot', `<h2>Robot</h2><div class="top" data-acc="info" data-e="${esc(C.vacuum)}"><div class="ic">●</div><div>
-      <b>${esc(v.attributes.friendly_name || 'Robot')} · ${EST[v.state] || esc(v.state)}</b><span class="s">${bat != null ? `batería ${bat} % · ` : ''}toca las habitaciones que quieras</span></div></div>
-      <div class="chips">${chips}</div>
-      <div class="botones"><span class="p" data-acc="robot-ir">${n ? `Limpiar ${n} ${n === 1 ? 'habitación' : 'habitaciones'}` : 'Limpiar todo'}</span><span data-acc="robot-base">A la base</span></div>`);
+    card.classList.remove('espera');
+    const val = (k) => { const s = this._estado(this._robotEnt(k)); return s && !['unknown', 'unavailable'].includes(s.state) ? s.state : null; };
+    const bat = val('battery') ?? v.attributes.battery_level;
+    const batHtml = bat != null ? `<span class="bat">🔋 ${Math.round(bat)} %</span>` : '';
+    const seg = C.vacuum_rooms || {}, nSeg = Object.keys(seg).length;
+    const sala = (n) => { const e = n && Object.entries(this._indice.habitaciones).find(([, h]) => h.nombre === n); return e ? nom(...e) : n; };
+    const top = (titulo, sub) => `<div class="top" data-acc="info" data-e="${esc(C.vacuum)}">${ICONO_ROBOT}<div><b>${titulo}</b><span class="s">${sub}</span>${batHtml}</div></div>`;
+    // limpiando, en pausa o volviendo: dónde está y cuánto lleva
+    if (ROBOT_ACTIVO.includes(v.state)) {
+      this._robotElegir = false;
+      const sala_ = sala(val('current_room')), pct = Number(val('clean_percent')) || 0, m2 = val('cleaning_area'), min = Number(val('cleaning_time'));
+      const con = (n) => (Object.values(C.room_names || {}).includes(n) ? `el cuarto de ${n}` : `${/^cocina/i.test(n) ? 'la' : 'el'} ${n.charAt(0).toLowerCase()}${n.slice(1)}`);
+      const tit = { cleaning: sala_ ? `Limpiando ${esc(con(sala_))}` : 'Limpiando',
+        paused: 'En pausa', returning: 'Volviendo a la base', error: 'Con un error' }[v.state];
+      const err = val('vacuum_error');
+      const sub = v.state === 'error' ? esc(err && err !== 'none' ? err.replace(/_/g, ' ') : 'revísalo en la app') : sala_ && v.state !== 'cleaning' ? esc(sala_) : '';
+      const queda = pct > 5 && pct < 100 && min > 0 ? `quedan ~${Math.max(1, Math.round((min * (100 - pct)) / pct))} min` : (min > 0 ? `${Math.round(min)} min` : '');
+      this._poner('.robot', `<h2>Robot</h2>${top(tit, sub)}
+        <div class="barra" style="margin-top:10px"><i style="width:${pct}%"></i></div>
+        <div class="dato"><span>${pct} %${m2 ? ` · ${num(m2, 0)} m²` : ''}</span><span>${queda}</span></div>
+        <div class="botones"><span data-acc="${v.state === 'paused' ? 'robot-seguir' : 'robot-pausa'}">${v.state === 'paused' ? 'Seguir' : 'Pausa'}</span><span data-acc="robot-base">A la base</span></div>`);
+      return;
+    }
+    // eligiendo qué limpiar
+    if (this._robotElegir) {
+      const casa = this._robotOpc === 'casa', n = this._habsRobot.size;
+      const chips = habs.filter(([k]) => !nSeg || seg[k] != null).map(([k, h]) =>
+        `<span class="chip${this._habsRobot.has(k) ? ' on' : ''}" data-acc="robot-hab" data-h="${k}">${esc(nom(k, h))}</span>`).join('');
+      const modoEnt = this._robotEnt('cleaning_mode'), modo = this._robotModo || val('cleaning_mode') || 'vac_and_mop';
+      const opciones = (this._estado(modoEnt) || { attributes: {} }).attributes.options || [];
+      const modos = modoEnt ? `<div class="modo">${MODOS_ROBOT.filter(([m]) => !opciones.length || opciones.includes(m)).map(([m, t]) =>
+        `<span class="${m === modo ? 'on' : ''}" data-acc="robot-modo" data-m="${m}">${t}</span>`).join('')}</div>` : '';
+      const ir = casa ? 'Limpiar toda la casa' : n ? `Limpiar ${n} ${n === 1 ? 'habitación' : 'habitaciones'}` : 'Elige habitaciones';
+      this._poner('.robot', `<h2>Robot</h2>${top('¿Qué limpio?', 'elige una opción')}
+        <div class="opc"><div class="${casa ? 'on' : ''}" data-acc="robot-opc" data-o="casa">🏠<b>Toda la casa</b><span>${nSeg ? `${nSeg} habitaciones` : 'todo el mapa'}</span></div>
+          <div class="${casa ? '' : 'on'}" data-acc="robot-opc" data-o="habs">🚪<b>Habitaciones</b><span>tú eliges cuáles</span></div></div>
+        ${casa ? '' : `<div class="chips">${chips}</div>`}${modos}
+        <div class="botones"><span class="d${!casa && !n ? ' no' : ''}" data-acc="robot-ir">${ir}</span><span data-acc="robot-cancelar">Cancelar</span></div>`);
+      return;
+    }
+    // en reposo: la última limpieza
+    const fin = val('last_clean_end'), ini = val('last_clean_start'), min = Number(val('cleaning_time')), m2 = val('cleaning_area');
+    const cuando = fin && Date.parse(fin) ? (() => { const d = new Date(fin), hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+      const dia = d >= hoy ? 'hoy' : d >= hoy - DIA ? 'ayer' : d.toLocaleDateString('es-ES', { weekday: 'long' }); return `${dia} a las ${hhmm(d)}`; })() : '';
+    const ultima = [cuando, min > 0 ? `${Math.round(min)} min` : '', m2 ? `${num(m2, 0)} m²` : ''].filter(Boolean).join(' · ');
+    const EST = { docked: v.attributes.status === 'charging' || val('status') === 'charging' ? 'En la base, cargando' : 'En la base', idle: 'Parado', returning: 'Volviendo' };
+    this._poner('.robot', `<h2>Robot</h2>${top(EST[v.state] || esc(v.state), ultima ? `última limpieza: ${esc(ultima)}` : (ini ? '' : 'todavía no ha limpiado'))}
+      <div class="botones" style="margin-top:12px"><span class="p" data-acc="robot-abrir">Limpiar…</span><span data-acc="robot-base">A la base</span></div>`);
   }
 
   _pintarLuces() {
@@ -2182,13 +2359,28 @@ class HomePanelCard extends HTMLElement {
     else if (acc === 'fuente') h.callService('media_player', 'select_source', { entity_id: C.tv, source: d.s });
     else if (acc === 'mp') h.callService('media_player', d.s, { entity_id: d.e });
     else if (acc === 'robot-hab') { if (this._habsRobot.has(d.h)) this._habsRobot.delete(d.h); else this._habsRobot.add(d.h); this._pintarRobot(); }
+    else if (acc === 'robot-abrir') { this._robotElegir = true; this._robotOpc = this._robotOpc || 'habs'; this._robotModo = null; this._pintarRobot(); }
+    else if (acc === 'robot-opc') { this._robotOpc = d.o; this._pintarRobot(); }
+    else if (acc === 'robot-modo') { this._robotModo = d.m; this._pintarRobot(); }
+    else if (acc === 'robot-cancelar') { this._robotElegir = false; this._habsRobot.clear(); this._pintarRobot(); }
     else if (acc === 'robot-base') h.callService('vacuum', 'return_to_base', { entity_id: C.vacuum });
-    else if (acc === 'robot-ir') {
-      const seg = C.vacuum_rooms || {}, ids = [...this._habsRobot].map((k) => seg[k]).filter((x) => x != null);
-      if (ids.length) h.callService('vacuum', 'send_command', { entity_id: C.vacuum, command: 'app_segment_clean', params: [{ segments: ids, repeat: 1 }] });
-      else h.callService('vacuum', 'start', { entity_id: C.vacuum });
-      this._habsRobot.clear(); this._pintarRobot();
-    }
+    else if (acc === 'robot-pausa') h.callService('vacuum', 'pause', { entity_id: C.vacuum });
+    else if (acc === 'robot-seguir') h.callService('vacuum', 'start', { entity_id: C.vacuum });
+    else if (acc === 'robot-ir') this._limpiar();
+  }
+
+  async _limpiar() {
+    const C = this._config, h = this._hass, seg = C.vacuum_rooms || {};
+    const ids = this._robotOpc === 'casa' ? [] : [...this._habsRobot].map((k) => seg[k]).filter((x) => x != null);
+    if (this._robotOpc !== 'casa' && !ids.length) return;
+    const modoEnt = this._robotEnt('cleaning_mode'), actual = (this._estado(modoEnt) || {}).state;
+    const modo = this._robotModo || (['vacuum', 'vac_and_mop', 'mop'].includes(actual) ? actual : 'vac_and_mop');  // el que se ve marcado
+    this._robotElegir = false; this._habsRobot.clear(); this._pintarRobot();
+    try {
+      if (modoEnt && modo && modo !== (this._estado(modoEnt) || {}).state) await h.callService('select', 'select_option', { entity_id: modoEnt, option: modo });
+    } catch (e) { /* sin cambiar el modo, limpia con el que tenga */ }
+    if (ids.length) h.callService('vacuum', 'send_command', { entity_id: C.vacuum, command: 'app_segment_clean', params: [{ segments: ids, repeat: 1 }] });
+    else h.callService('vacuum', 'start', { entity_id: C.vacuum });
   }
 }
 HomePanelCard.prototype._kioskoActivo = Home3dCard.prototype._kioskoActivo;

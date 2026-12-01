@@ -68,8 +68,19 @@ def main():
         us, vs = [p[0] for p in pts], [p[1] for p in pts]
         return {'c': pr(b['x'], b['y'], b['z']), 'rx': round((max(us) - min(us)) / 2, 4), 'ry': round((max(vs) - min(vs)) / 2, 4)}
 
+    casa = cargar('casa/aparatos.json')
+    robot = None
+    if casa.get('robot'):  # posición del robot (mm de su mapa) -> imagen: una homografía sobre el suelo
+        r = casa['robot']
+        Hs = P[:, [0, 1, 3]].copy(); Hs[:, 2] += r.get('z', 8) * P[:, 2]
+        A = np.vstack([np.array(r['mm_a_cm'], float), [0, 0, 1]])
+        Hr = Hs @ A; Hr = Hr / Hr[2, 2]
+        q = Hr @ [*r['base_mm'], 1]
+        robot = {'h': [[float(f'{v:.6g}') for v in fila] for fila in Hr.tolist()],
+                 'base': [round(float(q[0] / q[2]), 4), round(float(q[1] / q[2]), 4)]}
+
     salida = []
-    for a in cargar('casa/aparatos.json')['aparatos']:
+    for a in casa['aparatos']:
         o = {k: a[k] for k in ('id', 'nombre', 'grupo', 'tipo', 'habitacion', 'estado', 'potencia', 'energia', 'umbral', 'info', 'estimado_w', 'motor', 'ciclos', 'calculado') if a.get(k) is not None}
         if 'pantalla' in a: o['pantalla'] = cara(a['pantalla'])
         if 'cuerpo' in a: o['cuerpo'] = cara(a['cuerpo'])
@@ -84,7 +95,7 @@ def main():
 
     ruta = os.path.join(RAIZ, 'render/salida/aparatos.json')
     with open(ruta, 'w', encoding='utf-8') as f:
-        json.dump({'aparatos': salida}, f, ensure_ascii=False, separators=(',', ':'))
+        json.dump({'aparatos': salida, **({'robot': robot} if robot else {})}, f, ensure_ascii=False, separators=(',', ':'))
     print(f'{len(salida)} aparatos -> {ruta}  (cámara: error mediano {mediana:.1f} px, peor {peor:.1f} px)')
     if mediana > 3:
         sys.exit('La cámara no encaja con los iconos: revisar luces.json / indice.json')

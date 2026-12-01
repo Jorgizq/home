@@ -11,7 +11,7 @@ Rama de trabajo: `claude/intelligent-hypatia-tapfw6` (`main` solo tiene el escan
 - ✅ Áreas creadas en HA (planta "Vivienda"); ids en `layout.json` (`area_ha_id`)
 - ✅ Tarjeta `ha/home-3d-card.js` v0.5.0 (`kiosk: <usuario>` oculta barra y menú sin HACS; encaja en pantalla `fit`; tono 2200–4000 K; panel con brillo y temperatura; pulsación larga = ventana de HA) (sol, luces con fundido, iconos, panel, tiempo, hora dorada/azul, hojas, murciélagos, aviones, golondrinas)
 - ✅ HA enlazado al repo: clon parcial en `/config/www/diorama`; actualizar con `git -C www/diorama pull`
-  y subir `?v=` del recurso `/local/diorama/ha/home-3d-card.js` cuando cambie la tarjeta (va por `?v=15`)
+  y subir `?v=` del recurso `/local/diorama/ha/home-3d-card.js` cuando cambie la tarjeta (va por `?v=16`)
 - ✅ Tablet en la pared (Samsung Galaxy Tab, Android): usuario `tablet`, app de HA, `kiosk: tablet`, `fit: cover`,
   pantalla activa y app fijada (pasos en `ha/INSTALAR.md`)
 - ✅ Dispositivos de HA revisados (nov 2026): 24 TRADFRI (DIRIGERA por Matter), 6 mandos, Denon AVR-X1400H (salón),
@@ -59,6 +59,12 @@ Rama de trabajo: `claude/intelligent-hypatia-tapfw6` (`main` solo tiene el escan
   música con mandos), robot (espera a `vacuum:`) y luces encendidas. Netflix/Prime/HBO no dan el título a HA: solo la app.
 - ✅ Caldera medida (1 dic 2026): el Shelly itinerante (192.168.1.111) ahora es «Caldera» (`sensor.caldera_potencia` / `_energia`,
   interruptor oculto, `initial_state: on` + `auto_on` 60 s). Entrada `caldera` en `casa/aparatos.json` (`motor` = parte del día en marcha).
+- ✅ Tarjeta v0.12.0: robot Roborock Qrevo 2 Pro (`vacuum.tendedero_qrevo_2_pro_series`, 12 habitaciones = segmentos 1–12;
+  `vacuum_rooms` en la vista `panel`). Tarjeta del robot con su base: «Limpiar…» → toda la casa o habitaciones + modo (select
+  `cleaning_mode`: aspirar/fregar); limpiando: habitación actual, %, m², pausa/base. El robot se mueve por los dos dioramas
+  (`vacuum:` también en `home-3d-card`): pide `roborock.get_vacuum_current_position` cada 3 s y lo proyecta con `robot.h` de
+  `render/salida/aparatos.json` (homografía mm del robot → imagen; `tools/aparatos.py` la calcula desde `robot.mm_a_cm` de
+  `casa/aparatos.json`, calibrada emparejando las habitaciones de su mapa con `layout.json`).
 - ⏳ Siguiente: contador de toda la casa (Shelly EM o Datadis → `total_energy`); válvulas IKEA LILJEBAGGE (temperatura por habitación) cuando salgan en España.
 
 ## Cómo trabajar desde el escritorio

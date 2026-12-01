@@ -1,5 +1,11 @@
 {
   "nota": "Aparatos que la tarjeta dibuja en vivo (no están en los renders) y que cuenta la página de energía (potencia = enchufe medido, o calculado por PowerCalc si calculado = true; estimado_w = vatios supuestos). Posiciones en cm como layout.json (+Y sur, +X oeste). Los muros están cortados a 140 cm: lo que esté más alto se baja a esa altura. Tras cambiar algo: python tools/aparatos.py (no hace falta Blender).",
+  "robot": {
+    "nota": "Roborock Qrevo 2 Pro (vacuum.tendedero_qrevo_2_pro_series). mm_a_cm pasa la posición del robot (roborock.get_vacuum_current_position, en mm) a cm del plano: X = a·x + b·y + c, Y = d·x + e·y + f. Calibrada el 1 dic 2026 emparejando los centroides de las 12 habitaciones de su mapa con layout.json (error medio ~40 cm; base en el tendedero, en (26067, 25620) mm). El sentido norte-sur está por confirmar con una limpieza real.",
+    "mm_a_cm": [[0, 0.100725, -1904.5], [-0.100725, 0, 2675.3]],
+    "base_mm": [26067, 25620],
+    "z": 8
+  },
   "aparatos": [
     {
       "id": "monitor_izquierdo", "nombre": "Monitor izquierdo", "grupo": "Monitores (2)", "tipo": "pantalla", "habitacion": "despacho",
