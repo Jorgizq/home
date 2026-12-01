@@ -11,7 +11,7 @@ Rama de trabajo: `claude/intelligent-hypatia-tapfw6` (`main` solo tiene el escan
 - ✅ Áreas creadas en HA (planta "Vivienda"); ids en `layout.json` (`area_ha_id`)
 - ✅ Tarjeta `ha/home-3d-card.js` v0.5.0 (`kiosk: <usuario>` oculta barra y menú sin HACS; encaja en pantalla `fit`; tono 2200–4000 K; panel con brillo y temperatura; pulsación larga = ventana de HA) (sol, luces con fundido, iconos, panel, tiempo, hora dorada/azul, hojas, murciélagos, aviones, golondrinas)
 - ✅ HA enlazado al repo: clon parcial en `/config/www/diorama`; actualizar con `git -C www/diorama pull`
-  y subir `?v=` del recurso `/local/diorama/ha/home-3d-card.js` cuando cambie la tarjeta (va por `?v=13`)
+  y subir `?v=` del recurso `/local/diorama/ha/home-3d-card.js` cuando cambie la tarjeta (va por `?v=14`)
 - ✅ Tablet en la pared (Samsung Galaxy Tab, Android): usuario `tablet`, app de HA, `kiosk: tablet`, `fit: cover`,
   pantalla activa y app fijada (pasos en `ha/INSTALAR.md`)
 - ✅ Dispositivos de HA revisados (nov 2026): 24 TRADFRI (DIRIGERA por Matter), 6 mandos, Denon AVR-X1400H (salón),
@@ -48,6 +48,10 @@ Rama de trabajo: `claude/intelligent-hypatia-tapfw6` (`main` solo tiene el escan
   biblioteca → `sensor.luz_<luz>_potencia` / `_energia`). En `casa/aparatos.json` una entrada `luces_<habitación>` por
   habitación con `calculado: true` y `grupo: "Luces (N)"`: la página de energía la pinta como «calculado (PowerCalc)»;
   el panel de la habitación no la repite (ya lista cada luz) pero sí suma sus W al total.
+- ✅ Tarjeta v0.10.0: tema claro de día (`theme: auto` por defecto; `light` / `dark` lo fuerzan), en el diorama y en la
+  página de energía: tonos crema, pastillas y paneles claros. El suelo gris oscuro de los renders se pinta en crema en
+  el navegador con la máscara `render/salida/suelo.png` (`python tools/suelo.py`: proyecta la planta + muros de 18 cm
+  hasta el corte con la cámara de los iconos, sin Blender); las sombras quedan en un crema más oscuro. De noche, igual que antes.
 - ⏳ Siguiente: contador de toda la casa (Shelly EM o Datadis → `total_energy`); válvulas IKEA LILJEBAGGE (temperatura por habitación) cuando salgan en España.
 
 ## Cómo trabajar desde el escritorio
@@ -72,6 +76,7 @@ Rama de trabajo: `claude/intelligent-hypatia-tapfw6` (`main` solo tiene el escan
 | `render/salida/` | Imágenes publicadas que lee la tarjeta + `indice.json` (posiciones en imagen de luces/habitaciones, vectores de cámara) |
 | `ha/home-3d-card.js` | Tarjeta Lovelace `custom:home-3d-card` (config: `path`, opcionales `sun`, `weather`, `icons`, `rooms`, `effects`) |
 | `ha/INSTALAR.md`, `ha/ACTUALIZAR.md` | Instalación y actualización en HA |
+| `tools/suelo.py` | Máscara del suelo alrededor de la casa (`render/salida/suelo.png`) para el tema claro |
 | `tools/escaneo/` | Scripts del escaneo (rejillas, alzados, vista cenital, techo, mapa de luces) |
 | `tools/ha/crear_areas.js` | Crea áreas/planta y asigna luces desde la consola del navegador de HA |
 | `fotos/<habitación>/` | Fotos de referencia de cada estancia |

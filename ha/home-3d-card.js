@@ -31,9 +31,64 @@
  *   kiosk: tablet          # oculta la barra de arriba y el menú lateral de HA (sin HACS):
  *                          #   true = para todos · nombre de usuario (o lista) = solo para ese usuario
  *                          #   Para editar el panel en ese dispositivo, añade ?editar a la dirección.
+ *   theme: auto            # auto = tonos crema claros de día y oscuros de noche · light · dark
+ *                          # (también en custom:home-energy-card)
  * Tocar la pastilla del tiempo (abajo a la izquierda) prueba los efectos aunque no esté lloviendo.
  */
-const VERSION = '0.9.1';
+const VERSION = '0.10.0';
+
+// Tema claro: ¿de día? (sol por encima del horizonte), salvo que la configuración fuerce uno.
+const temaClaro = (config, el) => (config.theme === 'light' || ((config.theme || 'auto') === 'auto' && el > 0));
+
+function cargarImagen(src) {
+  return new Promise((ok, mal) => { const i = new Image(); i.onload = () => ok(i); i.onerror = mal; i.src = src; });
+}
+
+// De día, el suelo gris oscuro que rodea la casa en los renders se pinta en tonos crema sin volver a renderizar:
+// render/salida/suelo.png (tools/suelo.py) marca dónde está el suelo; las sombras quedan en un crema más oscuro.
+const SueloCrema = {
+  _mascaras: new Map(), _urls: new Map(), _listas: new Map(),
+  mascara(path) {
+    if (!this._mascaras.has(path)) {
+      this._mascaras.set(path, cargarImagen(`${path}suelo.png?v=${VERSION}`).then((img) => {
+        const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+        const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0);
+        const d = x.getImageData(0, 0, c.width, c.height).data, a = new Uint8Array(c.width * c.height);
+        for (let i = 0; i < a.length; i++) a[i] = d[i * 4];
+        return { w: c.width, h: c.height, a };
+      }).catch(() => null));  // sin suelo.png: se queda el suelo del render
+    }
+    return this._mascaras.get(path);
+  },
+  ya(path, archivo) { return this._listas.get(path + archivo) || null; },  // la URL si ya está preparada
+  url(path, archivo) {
+    const k = path + archivo;
+    if (!this._urls.has(k)) {
+      const prep = (async () => {
+        const [m, img] = await Promise.all([this.mascara(path), cargarImagen(path + archivo)]);
+        if (!m || img.naturalWidth !== m.w || img.naturalHeight !== m.h) return path + archivo;
+        const c = document.createElement('canvas'); c.width = m.w; c.height = m.h;
+        const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0);
+        const datos = x.getImageData(0, 0, m.w, m.h), p = datos.data, a = m.a;
+        for (let j = 0, i = 0; j < a.length; j++, i += 4) {
+          if (!a[j]) continue;
+          const t = Math.min(1, Math.max(0, (Math.max(p[i], p[i + 1], p[i + 2]) - 31) / 18)), f = a[j] / 255;
+          p[i] += (206 + 32 * t - p[i]) * f; p[i + 1] += (195 + 36 * t - p[i + 1]) * f; p[i + 2] += (181 + 40 * t - p[i + 2]) * f;
+        }
+        x.putImageData(datos, 0, 0);
+        const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.9));
+        return blob ? URL.createObjectURL(blob) : path + archivo;
+      })().catch(() => path + archivo).then((u) => { this._listas.set(k, u); return u; });
+      this._urls.set(k, prep);
+      if (this._urls.size > 10) {  // el sol se mueve: olvidar las más antiguas
+        const viejo = this._urls.keys().next().value, u = this._listas.get(viejo);
+        this._urls.delete(viejo); this._listas.delete(viejo);
+        if (u && u.startsWith('blob:')) setTimeout(() => URL.revokeObjectURL(u), 5000);
+      }
+    }
+    return this._urls.get(k);
+  },
+};
 
 class Home3dCard extends HTMLElement {
   setConfig(config) {
@@ -134,6 +189,18 @@ class Home3dCard extends HTMLElement {
                   border-radius: 999px; border: 0; background: rgba(20,20,22,.6); color: #eee; cursor: pointer;
                   font: 600 14px/1 var(--paper-font-body1_-_font-family, system-ui, sans-serif); backdrop-filter: blur(6px); }
         .tiempo .icono-t { font-size: 18px; } .tiempo .demo { font-size: 11px; font-weight: 500; color: #ffc46b; }
+        /* tema claro (de día): tonos crema */
+        ha-card.claro { background: #eee7dd; }  /* el crema del suelo al sol: sin costura donde acaba la imagen */
+        ha-card.claro .tiempo, ha-card.claro .termo { background: rgba(255,251,246,.82); color: #2b2723;
+                       box-shadow: 0 4px 16px rgba(80,60,35,.18); backdrop-filter: blur(10px); }
+        ha-card.claro .tiempo .demo, ha-card.claro .tiempo.energia b { color: #e08a10; }
+        ha-card.claro .panel { background: rgba(251,248,243,.95); color: #2b2723; box-shadow: 0 12px 40px rgba(80,60,35,.25);
+                               border: 1px solid #fff; border-radius: 20px; }
+        ha-card.claro .panel .fila, ha-card.claro .panel .luzfila { border-top-color: rgba(43,39,35,.08); }
+        ha-card.claro .panel .fila.on .estado, ha-card.claro .panel h3 .total { color: #e08a10; }
+        ha-card.claro .panel input[type=range] { accent-color: #f29a1f; }
+        ha-card.claro .icono:not(.on) { background: rgba(255,255,255,.35); box-shadow: 0 2px 6px rgba(80,60,35,.25); }
+        ha-card.claro .aviso { color: #6b625a; }
       </style>
       <ha-card><div class="escena"><div class="aviso">Cargando el diorama…</div></div></ha-card>`;
     this._escena = this._root.querySelector('.escena');
@@ -404,12 +471,26 @@ class Home3dCard extends HTMLElement {
       return Math.hypot(da * Math.cos((elc * Math.PI) / 180), p.el - elc);
     };
     const [a, b] = [...this._indice.sol].sort((p, q) => dist(p) - dist(q));
-    const src = (p) => this._path + p.archivo;
-    if (!this._solA.src.endsWith(a.archivo)) this._solA.src = src(a);
-    if (b && !this._solB.src.endsWith(b.archivo)) this._solB.src = src(b);
+    const claro = temaClaro(this._config, el);
+    this._root.querySelector('ha-card').classList.toggle('claro', claro);
+    if (this._clima) this._clima.sombra = claro ? 'rgba(120,85,45,0.07)' : 'rgba(0,0,0,0.12)';
+    this._ponerSol(this._solA, a, claro);
+    if (b) this._ponerSol(this._solB, b, claro);
     const da = dist(a), db = b ? dist(b) : Infinity;
     this._solB.style.opacity = b ? da / (da + db || 1) : 0;
     this._solA.style.opacity = 1;
+  }
+
+  // Imagen de sol tal cual o, con el tema claro, con el suelo en crema (se prepara una vez y se guarda).
+  _ponerSol(img, p, claro) {
+    const k = p.archivo + (claro ? '#crema' : '');
+    if (img.dataset.k === k) return;
+    img.dataset.k = k;
+    if (!claro) { img.src = this._path + p.archivo; return; }
+    const ya = SueloCrema.ya(this._path, p.archivo);
+    if (ya) { img.src = ya; return; }
+    if (!img.getAttribute('src')) img.src = this._path + p.archivo;  // mientras se prepara, la de siempre
+    SueloCrema.url(this._path, p.archivo).then((u) => { if (img.dataset.k === k) img.src = u; });
   }
 
   _pintarLuces() {
@@ -672,6 +753,7 @@ class Clima {
     this.ctx = this.cv.getContext('2d');
     this.gotas = []; this.charcos = []; this.copos = []; this.nubes = []; this.pajaros = []; this.estado = null;
     this.hojas = []; this.murcielagos = []; this.aviones = [];
+    this.sombra = 'rgba(0,0,0,0.12)';  // sombras de hojas y golondrinas en el suelo (más suaves con el tema claro)
     this.cam = indice.camara || { arriba: [0, -0.04], norte: [0, -0.05], este: [0.05, 0] };
     new ResizeObserver(() => this._medir()).observe(escena);
     document.addEventListener('visibilitychange', () => this._arrancar());
@@ -849,7 +931,7 @@ class Clima {
         c.save(); c.globalAlpha = f.h > 0 ? 0.95 : Math.max(0, 1 - f.suelo / 4); c.translate(x, y); c.rotate(f.rot);
         c.fillStyle = f.col; c.beginPath(); c.ellipse(0, 0, f.s * 1.2, f.s * 0.55 * Math.abs(Math.cos(f.fase)) + f.s * 0.15, 0, 0, Math.PI * 2);
         c.fill(); c.restore();
-        if (f.h > 0) { c.fillStyle = 'rgba(0,0,0,0.12)'; c.beginPath(); c.ellipse(f.x, f.y, f.s, f.s * 0.5, 0, 0, Math.PI * 2); c.fill(); }
+        if (f.h > 0) { c.fillStyle = this.sombra; c.beginPath(); c.ellipse(f.x, f.y, f.s, f.s * 0.5, 0, 0, Math.PI * 2); c.fill(); }
       }
     }
     // murciélagos: vuelo errático alrededor de la casa
@@ -906,7 +988,7 @@ class Clima {
         c.beginPath(); c.moveTo(-s * 0.4, -s * (0.9 + ala)); c.quadraticCurveTo(-s * 0.1, -s * 0.2, s * 0.3, 0);
         c.quadraticCurveTo(-s * 0.1, s * 0.2, -s * 0.4, s * (0.9 + ala)); c.stroke(); c.restore();
         // sombra en el suelo
-        c.fillStyle = 'rgba(0,0,0,0.12)'; c.beginPath(); c.ellipse(b.x - arr[0] * W * 6, b.y - arr[1] * H * 6, s * 0.5, s * 0.25, 0, 0, Math.PI * 2); c.fill();
+        c.fillStyle = this.sombra; c.beginPath(); c.ellipse(b.x - arr[0] * W * 6, b.y - arr[1] * H * 6, s * 0.5, s * 0.25, 0, 0, Math.PI * 2); c.fill();
       }
     }
   }
@@ -1478,6 +1560,19 @@ class HomeEnergyCard extends HTMLElement {
       .cy .i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 7px; }
       .reparto { height: 8px; margin: 0 0 6px; } .rep { justify-content: flex-start; gap: 4px 16px; flex-wrap: wrap; font-size: 12px; margin-bottom: .8vh; }
       .aviso { padding: 24px; color: var(--suave); }
+      /* tema claro (de día): tonos crema */
+      ha-card.claro { --naranja: #f29a1f; --txt: #2b2723; --suave: rgba(43,39,35,.56); --linea: rgba(43,39,35,.08); --tarjeta: rgba(255,255,255,.66);
+                      background: radial-gradient(1400px 800px at 15% 0%, #faf7f3, #ebe4da 75%); }
+      ha-card.claro .card { border: 1px solid rgba(255,255,255,.9); box-shadow: 0 10px 30px rgba(120,92,55,.10), inset 0 1px 0 #fff; border-radius: 22px; }
+      ha-card.claro .volver { background: rgba(255,255,255,.75); border-color: rgba(255,255,255,.9); box-shadow: 0 2px 10px rgba(120,92,55,.10); }
+      ha-card.claro .tabs { background: rgba(255,255,255,.6); box-shadow: inset 0 1px 2px rgba(120,92,55,.10); }
+      ha-card.claro .tabs button.on { background: linear-gradient(180deg, #ffc15a, #f29a1f); color: #2b1a05; box-shadow: 0 3px 10px rgba(242,154,31,.35); }
+      ha-card.claro .stack, ha-card.claro .fila .b { background: rgba(43,39,35,.07); }
+      ha-card.claro .rayas { background-image: repeating-linear-gradient(135deg, rgba(43,39,35,.30) 0 4px, rgba(43,39,35,.07) 4px 8px) !important; }
+      ha-card.claro .mini img { filter: none; }
+      ha-card.claro .tag { background: rgba(255,255,255,.9); border: 1px solid #fff; box-shadow: 0 4px 14px rgba(120,92,55,.18); }
+      ha-card.claro .tag b, ha-card.claro .ahora b, ha-card.claro .cy b { color: #e08a10; }
+      ha-card.claro .ah b { color: #2f9a5a; }
       @media (max-width: 900px) {
         ha-card { height: auto; overflow: visible; } .pag { position: static; grid-template-columns: 1fr; }
         .sup { grid-column: 1; flex-wrap: wrap; } .tarifa { display: none; } .mini { min-height: 260px; } .graf { min-height: 260px; } .cols { grid-template-columns: 1fr; }
@@ -1566,8 +1661,15 @@ class HomeEnergyCard extends HTMLElement {
       return `<div class="tag" style="left:${u * 100}%;top:${vv * 100}%">${txt}</div>`;
     }).join('');
     const fondo = this._imagenFondo();
+    const sol = this._hass.states['sun.sun'], claro = temaClaro(C, sol ? Number(sol.attributes.elevation) : 30);
+    this._card.classList.toggle('claro', claro);
+    let srcFondo = this._path + fondo;
+    if (claro && fondo !== 'noche.jpg') {  // el suelo en crema, como en el diorama
+      const ya = SueloCrema.ya(this._path, fondo);
+      if (ya) srcFondo = ya; else SueloCrema.url(this._path, fondo).then(() => this._pintar());
+    }
     const mini = `<div class="card mini"><h2>${v === 'hoy' ? 'Ahora por zona' : v === 'mes' ? 'Este mes por zona' : 'Al año por zona'}</h2>
-      <div class="marco"><img src="${this._path}${fondo}" alt=""${fondo === 'noche.jpg' ? ' class="noche"' : ''}>${tags}</div></div>`;
+      <div class="marco"><img src="${srcFondo}" alt=""${fondo === 'noche.jpg' ? ' class="noche"' : ''}>${tags}</div></div>`;
     // --- lavados, motor de la nevera y lo que se gasta siempre
     const hhmm = (t) => new Date(t).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
     const cuando = (t) => {
