@@ -11,7 +11,7 @@ Rama de trabajo: `claude/intelligent-hypatia-tapfw6` (`main` solo tiene el escan
 - ✅ Áreas creadas en HA (planta "Vivienda"); ids en `layout.json` (`area_ha_id`)
 - ✅ Tarjeta `ha/home-3d-card.js` v0.5.0 (`kiosk: <usuario>` oculta barra y menú sin HACS; encaja en pantalla `fit`; tono 2200–4000 K; panel con brillo y temperatura; pulsación larga = ventana de HA) (sol, luces con fundido, iconos, panel, tiempo, hora dorada/azul, hojas, murciélagos, aviones, golondrinas)
 - ✅ HA enlazado al repo: clon parcial en `/config/www/diorama`; actualizar con `git -C www/diorama pull`
-  y subir `?v=` del recurso `/local/diorama/ha/home-3d-card.js` cuando cambie la tarjeta (va por `?v=16`)
+  y subir `?v=` del recurso `/local/diorama/ha/home-3d-card.js` cuando cambie la tarjeta (va por `?v=17`)
 - ✅ Tablet en la pared (Samsung Galaxy Tab, Android): usuario `tablet`, app de HA, `kiosk: tablet`, `fit: cover`,
   pantalla activa y app fijada (pasos en `ha/INSTALAR.md`)
 - ✅ Dispositivos de HA revisados (nov 2026): 24 TRADFRI (DIRIGERA por Matter), 6 mandos, Denon AVR-X1400H (salón),
@@ -65,6 +65,12 @@ Rama de trabajo: `claude/intelligent-hypatia-tapfw6` (`main` solo tiene el escan
   (`vacuum:` también en `home-3d-card`): pide `roborock.get_vacuum_current_position` cada 3 s y lo proyecta con `robot.h` de
   `render/salida/aparatos.json` (homografía mm del robot → imagen; `tools/aparatos.py` la calcula desde `robot.mm_a_cm` de
   `casa/aparatos.json`, calibrada emparejando las habitaciones de su mapa con `layout.json`).
+- ✅ Tarjeta v0.13.0 (página de energía con pasado): `history_energy: iberdrola:consumo_casa` (estadística importada a mano en
+  HA con el consumo horario de Iberdrola, hoy 1 jun–30 nov 2026). Pestañas Día · Mes · Año con flechas ‹ › y «Hoy»; tocar un
+  mes abre el mes y tocar un día, el día. Con datos de Iberdrola: total real, fondo del día = su hora más baja menos lo que ya
+  se medía, «resto sin medir» (Iberdrola − medido − fondo) en las barras. Las horas de días de hace más de 7 días se piden al
+  mirarlos. Para probar dentro de HA sin publicar: servir una copia con los `customElements.define` renombrados e importarla
+  en la pestaña (scratchpad `energia/servir_tarjeta.py`).
 - ⏳ Siguiente: contador de toda la casa (Shelly EM o Datadis → `total_energy`); válvulas IKEA LILJEBAGGE (temperatura por habitación) cuando salgan en España.
 
 ## Cómo trabajar desde el escritorio

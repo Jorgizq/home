@@ -36,7 +36,7 @@
  *   vacuum: vacuum.roborock   # el robot moviéndose por el diorama mientras limpia (Roborock; calibración en aparatos.json)
  * Tocar la pastilla del tiempo (abajo a la izquierda) prueba los efectos aunque no esté lloviendo.
  */
-const VERSION = '0.12.0';
+const VERSION = '0.13.0';
 
 // Tema claro: ¿de día? (sol por encima del horizonte), salvo que la configuración fuerce uno.
 const temaClaro = (config, el) => (config.theme === 'light' || ((config.theme || 'auto') === 'auto' && el > 0));
@@ -1342,8 +1342,19 @@ class Energia {
     const mes = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
     const ids = [...new Set(this.lista.flatMap((a) => (this.medido(a) ? Energia.sensores(a) : [])))];
     if (this.cfg.total_energy) ids.push(this.cfg.total_energy);
+    this.ids = ids; this.hoy0 = +hoy; this.viejas = {}; this._pedidos = new Set(); this._bases = null;
     const est = (desde, periodo) => (ids.length ? hass.callWS({ type: 'recorder/statistics_during_period', start_time: desde.toISOString(),
       statistic_ids: ids, period: periodo, types: ['change'] }) : Promise.resolve({}));
+    // consumo real de toda la casa hora a hora (la distribuidora, importado en HA): se pide cada 6 horas
+    const casa = this.cfg.history_energy;
+    if (casa && Date.now() - (this._casaEn || 0) > 6 * HORA) {
+      try {
+        const r = await hass.callWS({ type: 'recorder/statistics_during_period', start_time: new Date(+hoy - 400 * DIA).toISOString(),
+          statistic_ids: [casa], period: 'hour', types: ['change'] });
+        this._leerCasa((r[casa] || []).map((x) => ({ t: typeof x.start === 'number' ? x.start : Date.parse(x.start), c: x.change || 0 })));
+        this._casaEn = Date.now();
+      } catch (e) { /* sin histórico: todo estimado */ }
+    }
     const teles = this.lista.filter((a) => a.tipo === 'tele' && this.ent(a)).map((a) => this.ent(a));
     const desdeHist = new Date(Math.min(+mes, +hoy - 10 * DIA));
     // curva de potencia de la última semana: lavados (ciclos) y motor de la nevera
@@ -1368,7 +1379,49 @@ class Energia {
       if (this.hist[e][0] && !Number.isFinite(this.hist[e][0].t)) this.hist[e][0].t = +desdeHist;
     }
     this.ultimaHora = Math.max(0, ...Object.values(this.horas).flat().map((x) => x.t + HORA));
+    this.primero = {};  // primer día con datos de cada aparato medido (antes no se cuenta su consumo fijo)
+    for (const a of this.lista) if (this.medido(a)) {
+      const ts = Energia.sensores(a).flatMap((id) => (this.dias[id] || []).filter((x) => x.c > 0).map((x) => x.t));
+      this.primero[a.id] = ts.length ? Math.min(...ts) : Infinity;
+    }
     this.cargadoEn = Date.now();
+  }
+
+  // --- histórico real de la casa (por horas): kWh por hora, y por día el total y el mínimo de madrugada
+  _leerCasa(v) {
+    this.casaHora = new Map(); this.casaDia = new Map();
+    for (const x of v) {
+      this.casaHora.set(x.t, (this.casaHora.get(x.t) || 0) + x.c);
+      const d = Energia.dia(x.t), e = this.casaDia.get(d) || { kwh: 0, horas: 0, minW: Infinity };
+      e.kwh += x.c; e.horas++; e.minW = Math.min(e.minW, x.c * 1000); this.casaDia.set(d, e);
+    }
+    const ts = [...this.casaHora.keys()];
+    this.iniCasa = ts.length ? Math.min(...ts) : null;
+    this.finCasa = ts.length ? Math.max(...ts) + HORA : null;
+  }
+
+  static dia(t) { const d = new Date(t); d.setHours(0, 0, 0, 0); return +d; }
+  static finDia(t) { const d = new Date(t); return +new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1); }
+  static finMes(t) { const d = new Date(t); return +new Date(d.getFullYear(), d.getMonth() + 1, 1); }
+
+  // ¿hay consumo real de la casa para todo el tramo?
+  esReal(desde, hasta) { return this.iniCasa != null && desde >= this.iniCasa && hasta <= this.finCasa; }
+  casaKwh(desde, hasta) { let k = 0; for (let t = desde; t < hasta; t += HORA) k += this.casaHora.get(t) || 0; return k; }
+
+  // primer y último día que se puede mirar
+  limites() {
+    const ts = [this.iniCasa, ...Object.values(this.primero || {})].filter((t) => t != null && Number.isFinite(t));
+    return { min: ts.length ? Energia.dia(Math.min(...ts)) : this.hoy0, max: this.hoy0 };
+  }
+
+  // las horas de días de hace más de una semana se piden al mirarlos
+  async cargarDia(d) {
+    if (!this.hass || d >= this.hoy0 - 7 * DIA || this._pedidos.has(d) || !this.ids.length) return false;
+    this._pedidos.add(d);
+    const r = await this.hass.callWS({ type: 'recorder/statistics_during_period', start_time: new Date(d).toISOString(),
+      end_time: new Date(Energia.finDia(d)).toISOString(), statistic_ids: this.ids, period: 'hour', types: ['change'] });
+    for (const id of this.ids) (this.viejas[id] = this.viejas[id] || []).push(...(r[id] || []).map((x) => ({ t: typeof x.start === 'number' ? x.start : Date.parse(x.start), c: x.change || 0 })));
+    return true;
   }
 
   static _enciende(s) { return !['off', 'standby', 'unavailable', 'unknown', undefined].includes(s); }
@@ -1400,7 +1453,10 @@ class Energia {
     if (this.medido(a)) {
       const usarHoras = serie === 'hora' || (serie === 'auto' && desde >= Date.now() - 7 * DIA);
       let t = 0;
-      for (const id of Energia.sensores(a)) t += this._sumar(usarHoras ? this.horas[id] : this.dias[id], desde, hasta);
+      for (const id of Energia.sensores(a)) {
+        t += this._sumar(usarHoras ? this.horas[id] : this.dias[id], desde, hasta);
+        if (usarHoras && this.viejas && desde < this.hoy0 - 7 * DIA) t += this._sumar(this.viejas[id], desde, hasta);
+      }
       if (hasta >= Date.now() - 60e3 && this.ultimaHora && serie !== 'dia') t += this.vatiosAhora(a) * Math.max(0, Date.now() - this.ultimaHora) / HORA / 1000;
       return t;
     }
@@ -1425,22 +1481,45 @@ class Energia {
     return (a.estimado_w || 0) * 8.76;
   }
 
-  // lo que gastan siempre los aparatos medidos (su mínimo habitual) más lo estimado fijo
-  baseMedidaW() {
-    let medido = 0;
-    for (const a of this.lista) {
-      if (this.medido(a)) {
-        const porHora = {};
-        for (const id of Energia.sensores(a)) for (const x of this.horas[id] || []) porHora[x.t] = (porHora[x.t] || 0) + x.c;
-        const v = Object.values(porHora).sort((x, y) => x - y);  // percentil 20: una hora suelta (la primera, a medias) no cuenta
-        if (v.length) medido += v[Math.floor(v.length * 0.2)] * 1000;
-      } else if (a.tipo !== 'tele') medido += a.estimado_w || 0;
+  // lo que gastan siempre los aparatos medidos (su mínimo habitual) más lo estimado fijo;
+  // con un día, solo los aparatos que ya se medían ese día
+  baseMedidaW(dia) {
+    if (!this._bases) {
+      this._bases = {};
+      for (const a of this.lista) {
+        if (this.medido(a)) {
+          const porHora = {};
+          for (const id of Energia.sensores(a)) for (const x of this.horas[id] || []) porHora[x.t] = (porHora[x.t] || 0) + x.c;
+          const v = Object.values(porHora).sort((x, y) => x - y);  // percentil 20: una hora suelta (la primera, a medias) no cuenta
+          this._bases[a.id] = v.length ? v[Math.floor(v.length * 0.2)] * 1000 : 0;
+        } else if (a.tipo !== 'tele') this._bases[a.id] = a.estimado_w || 0;
+      }
     }
-    return medido;
+    let w = 0;
+    for (const a of this.lista) {
+      if (this._bases[a.id] == null) continue;
+      if (dia != null && this.medido(a) && !(this.primero && this.primero[a.id] <= dia)) continue;
+      w += this._bases[a.id];
+    }
+    return w;
   }
 
   // lo que la casa gasta siempre y no se mide: base_w menos lo que ya se mide
   fondoW() { return Math.max(0, this.cfg.base_w - this.baseMedidaW()); }
+
+  // el fondo de un día pasado sale de su curva real: la hora más baja del día menos lo que ya se medía
+  fondoDiaW(d) {
+    const c = this.casaDia && this.casaDia.get(d);
+    if (!c || c.horas < 20) return this.fondoW();
+    return Math.max(0, c.minW - this.baseMedidaW(d));
+  }
+
+  // media de €/día de los últimos 30 días con consumo real (sin el fijo)
+  mediaRealKwh() {
+    if (!this.casaDia || !this.casaDia.size) return null;
+    const v = [...this.casaDia.entries()].filter(([, e]) => e.horas >= 23).sort((a, b) => b[0] - a[0]).slice(0, 30);
+    return v.length ? { kwh: v.reduce((t, [, e]) => t + e.kwh, 0) / v.length, dias: v.length } : null;
+  }
 
   _curvaDe(a) { return (a.potencia || []).flatMap((e) => (this.curva && this.curva[e]) || []).sort((x, y) => x.t - y.t); }
 
@@ -1472,27 +1551,47 @@ class Energia {
     return tot >= HORA ? { parte: on / tot, horas: tot / HORA } : null;
   }
 
-  // filas de un periodo: hoy | mes | anio
-  resumen(vista) {
-    const ahora = Date.now(), hoy = new Date(); hoy.setHours(0, 0, 0, 0);
-    const desde = vista === 'hoy' ? +hoy : vista === 'mes' ? +new Date(hoy.getFullYear(), hoy.getMonth(), 1) : ahora - 365 * DIA;
-    const horas = vista === 'anio' ? 8760 : (ahora - desde) / HORA;
+  // tramo de una vista: día (ref = las 0:00 de ese día) o mes (ref = el día 1); sin ref, el actual
+  periodo(vista, ref) {
+    const hoy = Energia.dia(Date.now());
+    if (vista === 'mes') { const d = new Date(ref ?? hoy); const desde = +new Date(d.getFullYear(), d.getMonth(), 1); return { desde, fin: Energia.finMes(desde) }; }
+    const desde = ref ?? hoy; return { desde, fin: Energia.finDia(desde) };
+  }
+
+  // filas de un periodo: hoy (un día) | mes | anio
+  resumen(vista, ref) {
+    const ahora = Date.now();
+    const { desde, fin } = vista === 'anio' ? { desde: ahora - 365 * DIA, fin: ahora } : this.periodo(vista, ref);
+    const hasta = Math.min(fin, ahora), actual = vista === 'anio' || fin > ahora;
+    const horas = vista === 'anio' ? 8760 : Math.max(0, (hasta - desde) / HORA);
     const P = this.cfg.price, fW = this.fondoW();
     const filas = this.lista.map((a) => {
-      const k = vista === 'anio' ? this.kwhAnual(a) : this.kwhAparato(a, desde, ahora);
-      const w = this.vatiosAhora(a);
+      const k = vista === 'anio' ? this.kwhAnual(a) : this.kwhAparato(a, desde, hasta);
+      const w = actual ? this.vatiosAhora(a) : 0;
       const sub = this.medido(a) ? 'medido' : a.tipo === 'tele' ? `estimado: ${a.estimado_w} W × horas encendida` : `estimado: ${a.estimado_w} W`;
       return { id: a.id, nombre: a.nombre, grupo: a.grupo, habitacion: a.habitacion, kwh: k, eur: k * P, sub, w, medido: this.medido(a), calc: !!a.calculado, tele: a.tipo === 'tele' };
     });
     const zonas = {};  // por habitación (antes de juntar grupos, que pueden estar en sitios distintos)
     for (const f of filas) if (f.habitacion) { const z = zonas[f.habitacion] || (zonas[f.habitacion] = { kwh: 0, w: 0 }); z.kwh += f.kwh; z.w += f.w || 0; }
-    const conocido = filas.reduce((t, f) => t + f.kwh, 0) + (fW * horas) / 1000;
+    // fondo y consumo real de la casa, día a día (los días con curva de la distribuidora, reales)
+    let fondoK = 0, realK = 0, horasReal = 0, minW = [];
+    if (vista === 'anio') fondoK = (fW * horas) / 1000;
+    else for (let d = desde; d < hasta; d = Energia.finDia(d)) {
+      const h1 = Math.min(Energia.finDia(d), hasta), hs = (h1 - d) / HORA;
+      fondoK += (this.fondoDiaW(d) * hs) / 1000;
+      if (this.esReal(d, h1)) { realK += this.casaKwh(d, h1); horasReal += hs; minW.push(this.casaDia.get(d).minW); }
+    }
+    const conocido = filas.reduce((t, f) => t + f.kwh, 0) + fondoK;
     let totalKwh;
-    if (this.cfg.total_energy && vista !== 'anio') totalKwh = this.kwhAparato({ potencia: ['x'], energia: [this.cfg.total_energy] }, desde, ahora);
-    else totalKwh = (this.cfg.yearly_kwh / 8760) * horas;
-    filas.push({ id: 'fondo', nombre: 'Fondo sin medir', sub: `router, HA, NAS y esperas (~${Math.round(fW)} W siempre)`, kwh: (fW * horas) / 1000, sinMedir: true });
-    filas.push({ id: 'resto', nombre: 'Resto sin medir', sub: vista === 'anio' ? 'lavadora, horno, cocina, luces sin domótica…' : 'lavadora, horno, cocina… (estimado)',
-      kwh: Math.max(0, totalKwh - conocido), sinMedir: true });
+    if (this.cfg.total_energy && vista !== 'anio') totalKwh = this.kwhAparato({ potencia: ['x'], energia: [this.cfg.total_energy] }, desde, hasta);
+    else totalKwh = realK + (this.cfg.yearly_kwh / 8760) * (horas - horasReal);
+    const real = horas ? horasReal / horas : 0, mW = minW.length ? minW.reduce((t, x) => t + x, 0) / minW.length : null;
+    const fondoW = horas && vista !== 'anio' ? (fondoK * 1000) / horas : fW;
+    filas.push({ id: 'fondo', nombre: 'Fondo sin medir', kwh: fondoK, sinMedir: true,
+      sub: real > 0.5 ? `curva de Iberdrola: ~${Math.round(mW)} W la hora más baja, menos lo medido` : `router, HA, NAS y esperas (~${Math.round(fondoW)} W siempre)` });
+    filas.push({ id: 'resto', nombre: 'Resto sin medir', sinMedir: true, oscuro: true,
+      sub: real > 0.5 ? 'lo que marca Iberdrola y no se mide: lavadora, horno, aire, luces…' : vista === 'anio' ? 'lavadora, horno, cocina, luces sin domótica…' : 'lavadora, horno, cocina… (estimado)',
+      kwh: Math.max(0, totalKwh - conocido) });
     // aparatos del mismo grupo (los dos monitores, los dos Echo) en una sola fila
     const juntas = [];
     for (const f of filas) {
@@ -1501,49 +1600,46 @@ class Energia {
     }
     for (const f of juntas) {
       f.eur = f.kwh * P;
-      if (f.medido) f.sub = `${f.calc ? 'calculado (PowerCalc)' : 'medido'} · ${Aparatos.vatios(f.w)} W ahora`;
+      if (f.medido) f.sub = `${f.calc ? 'calculado (PowerCalc)' : 'medido'}${actual ? ` · ${Aparatos.vatios(f.w)} W ahora` : ''}`;
       else if (f.tele && f.w) f.sub += ' · encendida ahora';
     }
     for (const z of Object.values(zonas)) z.eur = z.kwh * P;
     juntas.sort((a, b) => b.kwh - a.kwh);
+    if (!actual) for (let i = juntas.length - 1; i >= 0; i--) if (!juntas[i].sinMedir && juntas[i].kwh < 0.005) juntas.splice(i, 1);  // lo que aún no se medía
     const kwh = Math.max(totalKwh, conocido);
     const fijo = this.cfg.fixed_day * (horas / 24);
-    return { filas: juntas, zonas, kwh, energia: kwh * P, fijo, total: kwh * P + fijo, horas, fondoW: fW };
+    return { filas: juntas, zonas, kwh, energia: kwh * P, fijo, total: kwh * P + fijo, horas, fondoW: actual ? fW : fondoW, real, minW: mW, desde, fin, actual };
   }
 
-  // barras del gráfico: [{etiqueta, partes: {id: kWh}, futuro}] (hoy: horas · mes: días)
-  barras(vista) {
-    const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
-    const fW = this.fondoW(), out = [];
-    const tramo = (desde, hasta, etiqueta) => {
+  // barras del gráfico: [{etiqueta, partes: {id: kWh}, futuro, real, t}] (hoy: horas de un día · mes: días · anio: meses)
+  // el «resto» solo sale donde hay consumo real de la casa (es lo real menos lo medido)
+  barras(vista, ref) {
+    const out = [], ahora = Date.now();
+    const lim = this.limites().min;
+    const tramo = (desde, hasta, etiqueta, serie, fondoW) => {
       const partes = {};
-      if (desde < Date.now()) {
-        const fin = Math.min(hasta, Date.now());
-        for (const a of this.lista) partes[a.id] = this.kwhAparato(a, desde, fin, vista === 'hoy' ? 'hora' : 'dia');
-        partes.fondo = (fW * (fin - desde)) / HORA / 1000;
+      const fin = Math.min(hasta, ahora);
+      if (hasta <= lim) { out.push({ etiqueta, partes, futuro: false, real: 0, t: desde, sinDatos: true }); return; }  // antes de tener datos
+      // parte del tramo con consumo real (un mes puede tenerlo solo hasta la última descarga)
+      const finReal = this.iniCasa != null && desde >= this.iniCasa ? Math.min(fin, this.finCasa) : desde;
+      const real = desde < ahora && finReal > desde ? (finReal - desde) / (fin - desde) : 0;
+      if (desde < ahora) {
+        for (const a of this.lista) partes[a.id] = this.kwhAparato(a, desde, fin, serie);
+        if (fondoW != null) partes.fondo = (fondoW * (fin - desde)) / HORA / 1000;
+        else { partes.fondo = 0; for (let d = desde; d < fin; d = Energia.finDia(d)) partes.fondo += (this.fondoDiaW(d) * (Math.min(Energia.finDia(d), fin) - d)) / HORA / 1000; }
+        if (real) partes.resto = Math.max(0, this.casaKwh(desde, finReal) - Object.values(partes).reduce((t, x) => t + x, 0) * real);
       }
-      out.push({ etiqueta, partes, futuro: desde >= Date.now() });
+      out.push({ etiqueta, partes, futuro: desde >= ahora, real, t: desde });
     };
-    if (vista === 'hoy') for (let h = 0; h < 24; h++) tramo(+hoy + h * HORA, +hoy + (h + 1) * HORA, h % 3 ? '' : String(h).padStart(2, '0'));
-    else {
-      const n = new Date(hoy.getFullYear(), hoy.getMonth() + 1, 0).getDate();
-      for (let d = 1; d <= n; d++) { const t = +new Date(hoy.getFullYear(), hoy.getMonth(), d); tramo(t, t + DIA, d === 1 || d % 5 === 0 ? String(d) : ''); }
-    }
-    return out;
-  }
-
-  // meses del año: facturas reales (bills) y el mes en curso
-  meses() {
-    const hoy = new Date(), out = [];
-    const facturas = Object.fromEntries((this.cfg.bills || []).map((b) => [b.month, b]));
-    const NOM = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-    for (let i = 11; i >= 0; i--) {
-      const d = new Date(hoy.getFullYear(), hoy.getMonth() - i, 1);
-      const clave = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      const f = facturas[clave];
-      if (f) out.push({ etiqueta: NOM[d.getMonth()], eur: f.eur, energia: f.kwh * this.cfg.price, real: true });
-      else if (i === 0) { const r = this.resumen('mes'); out.push({ etiqueta: NOM[d.getMonth()], eur: r.total, energia: r.energia, enCurso: true }); }
-      else out.push({ etiqueta: NOM[d.getMonth()], eur: 0, energia: 0 });
+    if (vista === 'hoy') {
+      const { desde, fin } = this.periodo('hoy', ref), fw = this.fondoDiaW(desde);
+      for (let t = desde; t < fin; t += HORA) { const h = new Date(t).getHours(); tramo(t, t + HORA, h % 3 ? '' : String(h).padStart(2, '0'), 'hora', fw); }
+    } else if (vista === 'mes') {
+      const { desde, fin } = this.periodo('mes', ref);
+      for (let t = desde; t < fin; t = Energia.finDia(t)) { const d = new Date(t).getDate(); tramo(t, Energia.finDia(t), d === 1 || d % 5 === 0 ? String(d) : '', 'dia'); }
+    } else {
+      const NOM = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'], hoy = new Date();
+      for (let i = 11; i >= 0; i--) { const d = new Date(hoy.getFullYear(), hoy.getMonth() - i, 1); tramo(+d, Energia.finMes(+d), NOM[d.getMonth()], 'dia'); }
     }
     return out;
   }
@@ -1569,6 +1665,9 @@ const color = (id, i = 0) => COLORES[id] || (id.startsWith('luces') ? '#ffe08a' 
  *   bills: [{ month: 2026-10, kwh: 183, eur: 75.12 }]
  *   savings: [{ text: Bajar la potencia a 3,5 kW, eur: -87 }]
  *   total_energy: sensor.casa_energia  # opcional: contador de toda la casa (sustituye a la estimación del resto)
+ *   history_energy: iberdrola:consumo_casa   # opcional: consumo real por horas de la distribuidora (estadística importada);
+ *                                      # con él, los días y meses pasados llevan el total real y el «resto sin medir» sale en las barras
+ * Las flechas ‹ › recorren días y meses pasados; tocar un mes del año abre ese mes, y un día del mes, ese día.
  *   devices: { tele: media_player.television }
  * En el diorama, `energy: /dashboard-diorama/energia` añade la pastilla «⚡ … € hoy» que abre esta página.
  */
@@ -1652,6 +1751,14 @@ class HomeEnergyCard extends HTMLElement {
       .fila .b { grid-column: 2 / 5; height: 4px; border-radius: 2px; background: rgba(255,255,255,.05); }
       .fila .b i { display: block; height: 100%; border-radius: 2px; }
       .rayas { background-image: repeating-linear-gradient(135deg, rgba(255,255,255,.32) 0 4px, rgba(255,255,255,.08) 4px 8px) !important; background-color: transparent !important; }
+      .rayas2 { background-image: repeating-linear-gradient(45deg, rgba(255,255,255,.10) 0 1px, transparent 1px 6px) !important; background-color: #4a5260 !important; }
+      .tabs:has(+ .nav) { margin: 0 0 0 auto; }
+      .nav { margin: 0 auto 0 0; display: flex; align-items: center; gap: 4px; background: rgba(255,255,255,.06); border-radius: 999px; padding: 4px; }
+      .nav span { min-width: 150px; text-align: center; font-weight: 600; } .nav span::first-letter { text-transform: uppercase; }
+      .nav button { width: 34px; height: 34px; border-radius: 999px; border: 0; background: none; color: var(--txt); font: inherit; font-size: 22px; line-height: 1; cursor: pointer; }
+      .nav button:disabled { opacity: .2; cursor: default; }
+      .nav button.ya { width: auto; padding: 0 14px; font-size: 14px; background: var(--naranja); color: #1b1206; font-weight: 600; }
+      .barras .m.toca { cursor: pointer; } .barras .m.toca:hover { filter: brightness(1.25); }
       .pie { font-size: 12px; color: var(--suave); margin-top: auto; padding-top: 8px; }
       .cy { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: .6vh 0; border-bottom: 1px solid var(--linea); font-size: 14px; }
       .cy:last-child { border: 0; } .cy small { color: var(--suave); font-size: 12.5px; text-align: right; } .cy b { color: var(--naranja); }
@@ -1667,6 +1774,9 @@ class HomeEnergyCard extends HTMLElement {
       ha-card.claro .tabs button.on { background: linear-gradient(180deg, #ffc15a, #f29a1f); color: #2b1a05; box-shadow: 0 3px 10px rgba(242,154,31,.35); }
       ha-card.claro .stack, ha-card.claro .fila .b { background: rgba(43,39,35,.07); }
       ha-card.claro .rayas { background-image: repeating-linear-gradient(135deg, rgba(43,39,35,.30) 0 4px, rgba(43,39,35,.07) 4px 8px) !important; }
+      ha-card.claro .rayas2 { background-image: repeating-linear-gradient(45deg, rgba(255,255,255,.30) 0 1px, transparent 1px 6px) !important; background-color: #a99c8e !important; }
+      ha-card.claro .nav { background: rgba(255,255,255,.6); box-shadow: inset 0 1px 2px rgba(120,92,55,.10); }
+      ha-card.claro .nav button.ya { background: linear-gradient(180deg, #ffc15a, #f29a1f); color: #2b1a05; }
       ha-card.claro .mini img { filter: none; }
       ha-card.claro .tag { background: rgba(255,255,255,.9); border: 1px solid #fff; box-shadow: 0 4px 14px rgba(120,92,55,.18); }
       ha-card.claro .tag b, ha-card.claro .ahora b, ha-card.claro .cy b { color: #e08a10; }
@@ -1728,26 +1838,40 @@ class HomeEnergyCard extends HTMLElement {
       return;
     }
     this._pintadoEn = Date.now();
-    const M = this._modelo, C = this._config, v = this._vista, r = M.resumen(v);
+    const M = this._modelo, C = this._config, v = this._vista;
+    this._ref = this._ref || {};
+    const ref = v === 'anio' ? undefined : this._ref[v] ?? undefined;
+    if (v === 'hoy' && ref != null) M.cargarDia(ref).then((nuevo) => nuevo && this._pintar()).catch(() => {});
+    const r = M.resumen(v, ref);
     const E = Energia.euros, K = Energia.kwh, P = C.price ?? 0.215;
     const hora = new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
-    const diasMes = new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0).getDate();
+    const diasMes = Math.round((r.fin - r.desde) / DIA);
+    const origen = r.real >= 0.99 ? 'real (Iberdrola)' : r.real > 0 ? `${Math.round(r.real * 100)} % real (Iberdrola)` : 'estimado';
+    const fecha = (t, o) => new Date(t).toLocaleDateString('es-ES', o);
     // --- total
     let cab, sub, ahora = '';
-    if (v === 'hoy') {
+    if (v === 'hoy' && r.actual) {
+      const media = M.mediaRealKwh();
       cab = `${E(r.total, 2)}<small>hoy, hasta las ${hora}</small>`;
-      sub = `≈ ${K(r.kwh)} · media de tu casa: ${E(((C.yearly_kwh || 0) * P) / 365 + (C.fixed_day || 0), 2)}/día`;
-    } else if (v === 'mes') {
+      sub = media ? `≈ ${K(r.kwh)} · media real de tu casa: ${E(media.kwh * P + (C.fixed_day || 0), 2)}/día (últimos ${media.dias} días con datos)`
+        : `≈ ${K(r.kwh)} · media de tu casa: ${E(((C.yearly_kwh || 0) * P) / 365 + (C.fixed_day || 0), 2)}/día`;
+    } else if (v === 'hoy') {
+      cab = `${E(r.total, 2)}<small>${fecha(r.desde, { weekday: 'long', day: 'numeric', month: 'short' })}</small>`;
+      sub = `≈ ${K(r.kwh)} · ${origen}${r.minW != null ? ` · la hora más baja, ${Math.round(r.minW)} W` : ''}`;
+    } else if (v === 'mes' && r.actual) {
       const prev = (r.total / r.horas) * 24 * diasMes;
       cab = `${E(r.total, 0)}<small>este mes · previsión ${E(prev, 0)}</small>`;
-      sub = `≈ ${K(r.kwh)} en ${Math.ceil(r.horas / 24)} días`;
+      sub = `≈ ${K(r.kwh)} en ${Math.ceil(r.horas / 24)} días · ${origen}`;
+    } else if (v === 'mes') {
+      cab = `${E(r.total, 0)}<small>${fecha(r.desde, { month: 'long', year: 'numeric' })}</small>`;
+      sub = `≈ ${K(r.kwh)} · ${E(r.total / diasMes, 2)}/día · ${origen}${r.minW != null ? ` · fondo de madrugada ~${Math.round(r.minW)} W` : ''}`;
     } else {
       cab = `${E(r.total, 0)}<small>al año · ${E(r.total / 12, 0)}/mes</small>`;
       const fact = Object.entries(C.billed || {}).map(([a, e]) => `${a} → ${E(Number(e), 0)}`).join(' · ');
       sub = `${K(r.kwh)} al año · ${K(r.kwh / 365)} al día${fact ? `<br>Facturado: ${fact}` : ''}`;
     }
     const wMedidos = M.lista.reduce((t, a) => t + M.vatiosAhora(a), 0);
-    if (v === 'hoy') ahora = `<div class="ahora">Ahora mismo: <b>${Math.round(wMedidos)} W</b> en lo medido + ~${Math.round(r.fondoW)} W de fondo</div>`;
+    if (v === 'hoy' && r.actual) ahora = `<div class="ahora">Ahora mismo: <b>${Math.round(wMedidos)} W</b> en lo medido + ~${Math.round(r.fondoW)} W de fondo</div>`;
     const total = `<div class="card"><h1>${cab}</h1><div class="sub">${sub}</div>
       <div class="stack"><i style="flex:${r.fijo};background:#3e4552"></i><i style="flex:${r.energia};background:var(--naranja)"></i></div>
       <div class="leyenda"><span><b>${E(r.fijo, v === 'hoy' ? 2 : 0)}</b> fijo: potencia, contador${C.fixed_day > 1.1 ? ', seguro' : ''}</span><span><b>${E(r.energia, v === 'hoy' ? 2 : 0)}</b> energía</span></div>${ahora}</div>`;
@@ -1755,7 +1879,7 @@ class HomeEnergyCard extends HTMLElement {
     const tags = Object.entries(r.zonas).map(([h, z]) => {
       const hab = this._indice.habitaciones[h]; if (!hab) return '';
       const [u, vv] = hab.centro;
-      const txt = v === 'hoy' ? `<b>${Math.round(z.w)} W</b><i>${hab.nombre.toLowerCase()} · ${E(z.eur, 2)} hoy</i>` : `<b>${E(z.eur)}</b><i>${hab.nombre.toLowerCase()}</i>`;
+      const txt = v === 'hoy' && r.actual ? `<b>${Math.round(z.w)} W</b><i>${hab.nombre.toLowerCase()} · ${E(z.eur, 2)} hoy</i>` : `<b>${E(z.eur)}</b><i>${hab.nombre.toLowerCase()}</i>`;
       return `<div class="tag" style="left:${u * 100}%;top:${vv * 100}%">${txt}</div>`;
     }).join('');
     const fondo = this._imagenFondo();
@@ -1766,7 +1890,7 @@ class HomeEnergyCard extends HTMLElement {
       const ya = SueloCrema.ya(this._path, fondo);
       if (ya) srcFondo = ya; else SueloCrema.url(this._path, fondo).then(() => this._pintar());
     }
-    const mini = `<div class="card mini"><h2>${v === 'hoy' ? 'Ahora por zona' : v === 'mes' ? 'Este mes por zona' : 'Al año por zona'}</h2>
+    const mini = `<div class="card mini"><h2>${v === 'hoy' ? (r.actual ? 'Ahora por zona' : 'Ese día por zona (lo medido)') : v === 'mes' ? (r.actual ? 'Este mes por zona' : 'Ese mes por zona (lo medido)') : 'Al año por zona'}</h2>
       <div class="marco"><img src="${srcFondo}" alt=""${fondo === 'noche.jpg' ? ' class="noche"' : ''}>${tags}</div></div>`;
     // --- lavados, motor de la nevera y lo que se gasta siempre
     const hhmm = (t) => new Date(t).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
@@ -1799,45 +1923,73 @@ class HomeEnergyCard extends HTMLElement {
       `<div class="ah"><span>${s.text}</span><b>${s.eur < 0 ? '−' : ''}${Math.abs(s.eur)} €/año</b></div>`).join('')}</div>` : '';
     // --- gráfico
     const ids = M.lista.map((a) => a.id);
-    let graf;
-    if (v === 'anio') {
-      const ms = M.meses(), max = Math.max(1, ...ms.map((m) => m.eur));
-      graf = `<h2>Factura por mes</h2><div class="ley"><span><i style="background:#3e4552"></i>fijo</span><span><i style="background:var(--naranja)"></i>energía</span>
-        <span>fuerte = factura · claro = mes en curso</span></div>
-        <div class="barras">${ms.map((m) => `<div class="m${m.real ? ' real' : m.enCurso ? ' curso' : ''}">${m.eur ? `
-          <i style="height:${((m.eur - m.energia) / max) * 88}%;background:#3e4552"></i><i style="height:${(m.energia / max) * 88}%;background:var(--naranja)"></i>
-          <span class="v" style="bottom:${(m.eur / max) * 88}%">${Math.round(m.eur)} €</span>` : '<span class="v" style="bottom:0">—</span>'}</div>`).join('')}</div>
-        <div class="ejes">${ms.map((m) => `<span>${m.etiqueta}</span>`).join('')}</div>`;
-    } else {
-      const bs = M.barras(v), orden = ['fondo', ...ids];
-      const max = Math.max(0.05, ...bs.map((b) => Object.values(b.partes).reduce((t, x) => t + x, 0)));
-      graf = `<h2>${v === 'hoy' ? 'Hora a hora · kWh' : 'Día a día · kWh'}</h2>
-        <div class="ley"><span><i class="rayas"></i>fondo sin medir</span><span>el resto sin medir no sale aquí${C.total_energy ? '' : ' (no hay contador de la casa)'}</span></div>
-        <div class="barras" style="--hueco:${v === 'hoy' ? 5 : 3}px">${bs.map((b) => `<div class="m${b.futuro ? ' fut' : ''}">${orden.map((id, i) =>
-          `<i class="${id === 'fondo' ? 'rayas' : ''}" style="height:${((b.partes[id] || 0) / max) * 92}%;background:${color(id, i)}"></i>`).join('')}</div>`).join('')}</div>
-        <div class="ejes" style="--hueco:${v === 'hoy' ? 5 : 3}px">${bs.map((b) => `<span>${b.etiqueta}</span>`).join('')}</div>`;
+    const bs = M.barras(v, ref), orden = ['fondo', ...ids, 'resto'], hayReal = bs.some((b) => b.real);
+    const suma = (b) => Object.values(b.partes).reduce((t, x) => t + x, 0);
+    const facturas = Object.fromEntries((C.bills || []).map((b) => [b.month, b]));
+    if (v === 'anio') for (const b of bs) {  // € de cada mes: energía + fijo; sin consumo real, la factura si la hay
+      const d = new Date(b.t), dias = Math.round((Energia.finMes(b.t) - b.t) / DIA);
+      const f = facturas[`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`];
+      if (!b.real && f) { b.factura = f.kwh; b.eur = f.eur; } else if (!b.real && Energia.finMes(b.t) > Date.now()) b.eur = M.resumen('mes').total;  // en curso, con el resto estimado
+      else if (suma(b) > 0) b.eur = suma(b) * P + (C.fixed_day || 0) * Math.min(dias, (Date.now() - b.t) / DIA);
+      else b.eur = null;
+      b.estimado = !b.real && !f && b.eur != null;
     }
+    const max = Math.max(0.05, ...bs.map((b) => b.factura || suma(b)));
+    const hueco = v === 'hoy' ? 5 : v === 'mes' ? 3 : 10, pulsable = v !== 'hoy';
+    const titG = { hoy: 'Hora a hora · kWh', mes: 'Día a día · kWh · toca un día para verlo', anio: 'Mes a mes · kWh · toca un mes para verlo' }[v];
+    const graf = `<h2>${titG}</h2>
+      <div class="ley"><span><i class="rayas"></i>fondo sin medir</span>${hayReal ? '<span><i class="rayas2"></i>resto sin medir (Iberdrola)</span>' : `<span>el resto sin medir no sale aquí${C.total_energy ? '' : ' (no hay contador de la casa)'}</span>`}</div>
+      <div class="barras" style="--hueco:${hueco}px">${bs.map((b) => `<div class="m${b.futuro ? ' fut' : ''}${(b.real && b.real < 0.99) || b.estimado ? ' curso' : ''}${b.real >= 0.99 || b.factura ? ' real' : ''}${pulsable && !b.futuro && !b.sinDatos ? ' toca' : ''}" data-t="${b.t}">${
+        b.factura ? `<i class="rayas2" style="height:${(b.factura / max) * 88}%"></i>` : orden.map((id, i) =>
+          `<i class="${id === 'fondo' ? 'rayas' : id === 'resto' ? 'rayas2' : ''}" style="height:${((b.partes[id] || 0) / max) * (v === 'anio' ? 88 : 92)}%;background:${color(id, i)}"></i>`).join('')}${
+        v === 'anio' ? `<span class="v" style="bottom:${((b.factura || suma(b)) / max) * 88}%">${b.eur != null ? `${b.estimado ? '~' : ''}${Math.round(b.eur)} €` : '—'}</span>` : ''}</div>`).join('')}</div>
+      <div class="ejes" style="--hueco:${hueco}px">${bs.map((b) => `<span>${b.etiqueta}</span>`).join('')}</div>`;
     // --- lista de aparatos
     const mx = Math.max(0.001, ...r.filas.map((f) => f.kwh));
     const fila = (f, i) => { const a = f.ids && f.ids.length === 1 && M.lista.find((x) => x.id === f.id), info = a && (a.info || M.ent(a));
-      return `<div class="fila"${info ? ` data-info="${info}"` : ''}><i class="p${f.sinMedir ? ' rayas' : ''}" style="background:${color(f.id, i)}"></i>
+      const ray = f.sinMedir ? (f.oscuro ? 'rayas2' : 'rayas') : '';
+      return `<div class="fila"${info ? ` data-info="${info}"` : ''}><i class="p ${ray}" style="background:${color(f.id, i)}"></i>
         <div class="n">${f.nombre}<small>${f.sub}</small></div><div class="k">${K(f.kwh)}</div><div class="e">${E(f.eur)}</div>
-        <div class="b"><i class="${f.sinMedir ? 'rayas' : ''}" style="width:${Math.max(1, (f.kwh / mx) * 100)}%;background:${color(f.id, i)}"></i></div></div>`; };
+        <div class="b"><i class="${ray}" style="width:${Math.max(1, (f.kwh / mx) * 100)}%;background:${color(f.id, i)}"></i></div></div>`; };
     const mitad = Math.ceil(r.filas.length / 2);
-    const titulo = { hoy: 'Hoy por aparato', mes: 'Este mes por aparato', anio: '¿En qué se va la energía? · al año' }[v];
+    const titulo = { hoy: r.actual ? 'Hoy por aparato' : 'Ese día por aparato', mes: r.actual ? 'Este mes por aparato' : 'Ese mes por aparato', anio: '¿En qué se va la energía? · al año' }[v];
     const totK = r.filas.reduce((t, f) => t + f.kwh, 0);
-    const reparto = totK > 0 ? `<div class="stack reparto">${r.filas.map((f, i) => `<i class="${f.sinMedir ? 'rayas' : ''}" style="flex:${f.kwh};background:${color(f.id, i)}"></i>`).join('')}</div>
+    const reparto = totK > 0 ? `<div class="stack reparto">${r.filas.map((f, i) => `<i class="${f.sinMedir ? (f.oscuro ? 'rayas2' : 'rayas') : ''}" style="flex:${f.kwh};background:${color(f.id, i)}"></i>`).join('')}</div>
       <div class="leyenda rep">${r.filas.slice(0, 5).map((f) => `<span>${f.nombre} <b>${Math.round((f.kwh / totK) * 100)} %</b></span>`).join('')}</div>` : '';
+    const nota = r.real > 0 || hayReal ? ` · con datos de Iberdrola (hasta el ${fecha(M.finCasa - 1, { day: 'numeric', month: 'short' })}) el total es real y el reparto, estimado` : ' · estimado mientras haya pocos días de datos';
     const lista = `<div class="card lista"><h2>${titulo}</h2>${reparto}<div class="cols"><div>${r.filas.slice(0, mitad).map(fila).join('')}</div>
       <div>${r.filas.slice(mitad).map((f, i) => fila(f, i + mitad)).join('')}</div></div>
-      <div class="pie">${P.toLocaleString('es-ES')} €/kWh con impuestos · medido con enchufes Shelly, luces calculadas con PowerCalc · rayado = sin medir${v === 'anio' ? ' (factura menos lo medido)' : ''} · estimado mientras haya pocos días de datos</div></div>`;
-    const tabs = ['hoy', 'mes', 'anio'].map((x) => `<button data-v="${x}" class="${x === v ? 'on' : ''}">${{ hoy: 'Hoy', mes: 'Mes', anio: 'Año' }[x]}</button>`).join('');
+      <div class="pie">${P.toLocaleString('es-ES')} €/kWh con impuestos · medido con enchufes Shelly, luces calculadas con PowerCalc · rayado = sin medir${v === 'anio' ? ' (factura menos lo medido)' : ''}${nota}</div></div>`;
+    const tabs = ['hoy', 'mes', 'anio'].map((x) => `<button data-v="${x}" class="${x === v ? 'on' : ''}">${{ hoy: 'Día', mes: 'Mes', anio: 'Año' }[x]}</button>`).join('');
+    // --- moverse por días o meses
+    let nav = '';
+    if (v !== 'anio') {
+      const lim = M.limites(), d0 = new Date(r.desde);
+      const ant = v === 'hoy' ? Energia.dia(r.desde - HORA) : +new Date(d0.getFullYear(), d0.getMonth() - 1, 1);
+      const sig = v === 'hoy' ? Energia.finDia(r.desde) : Energia.finMes(r.desde);
+      const puedeAnt = (v === 'hoy' ? Energia.finDia(ant) : Energia.finMes(ant)) > lim.min;
+      const ayer = v === 'hoy' && r.desde === Energia.dia(M.hoy0 - HORA);
+      const etq = r.actual ? (v === 'hoy' ? 'Hoy' : fecha(r.desde, { month: 'long' })) : ayer ? 'Ayer'
+        : v === 'hoy' ? fecha(r.desde, { weekday: 'short', day: 'numeric', month: 'short' }) : fecha(r.desde, { month: 'long', year: 'numeric' });
+      nav = `<div class="nav"><button data-t="${ant}"${puedeAnt ? '' : ' disabled'}>‹</button><span>${etq}</span><button data-t="${sig}"${r.actual ? ' disabled' : ''}>›</button>${
+        r.actual ? '' : '<button class="ya" data-t="">Hoy</button>'}</div>`;
+    }
     this._card.innerHTML = `<div class="pag">
-      <div class="sup">${C.back ? '<button class="volver">← Casa</button>' : ''}<div class="titulo">⚡ Energía</div><div class="tabs">${tabs}</div>
+      <div class="sup">${C.back ? '<button class="volver">← Casa</button>' : ''}<div class="titulo">⚡ Energía</div><div class="tabs">${tabs}</div>${nav}
         <div class="tarifa">${C.tariff || ''}${C.tariff ? '<br>' : ''}${P.toLocaleString('es-ES')} €/kWh con impuestos</div></div>
       <div class="col">${total}${ciclos}${mini}${ahorros}</div>
       <div class="col"><div class="card graf">${graf}</div>${lista}</div></div>`;
     this._card.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => { this._vista = b.dataset.v; this._pintar(); }));
+    const ir = (vista, t) => { this._vista = vista; this._ref[vista] = t; this._pintar(); };
+    this._card.querySelectorAll('.nav button').forEach((b) => b.addEventListener('click', () => {
+      const t = b.dataset.t ? Number(b.dataset.t) : null;
+      const esActual = t == null || (v === 'hoy' ? t >= M.hoy0 : Energia.finMes(t) > Date.now());
+      ir(v, esActual ? null : t);
+    }));
+    this._card.querySelectorAll('.barras .m.toca').forEach((b) => b.addEventListener('click', () => {
+      const t = Number(b.dataset.t), sig = v === 'mes' ? 'hoy' : 'mes';
+      ir(sig, (sig === 'hoy' ? t >= M.hoy0 : Energia.finMes(t) > Date.now()) ? null : t);
+    }));
     const volver = this._card.querySelector('.volver'); if (volver) volver.addEventListener('click', () => navegar(C.back));
     this._card.querySelectorAll('.fila[data-info]').forEach((f) => f.addEventListener('click', () =>
       this.dispatchEvent(new CustomEvent('hass-more-info', { detail: { entityId: f.dataset.info }, bubbles: true, composed: true }))));
