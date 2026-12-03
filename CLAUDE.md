@@ -11,7 +11,7 @@ Rama de trabajo: `claude/intelligent-hypatia-tapfw6` (`main` solo tiene el escan
 - ✅ Áreas creadas en HA (planta "Vivienda"); ids en `layout.json` (`area_ha_id`)
 - ✅ Tarjeta `ha/home-3d-card.js` v0.5.0 (`kiosk: <usuario>` oculta barra y menú sin HACS; encaja en pantalla `fit`; tono 2200–4000 K; panel con brillo y temperatura; pulsación larga = ventana de HA) (sol, luces con fundido, iconos, panel, tiempo, hora dorada/azul, hojas, murciélagos, aviones, golondrinas)
 - ✅ HA enlazado al repo: clon parcial en `/config/www/diorama`; actualizar con `git -C www/diorama pull`
-  y subir `?v=` del recurso `/local/diorama/ha/home-3d-card.js` cuando cambie la tarjeta (va por `?v=17`)
+  y subir `?v=` del recurso `/local/diorama/ha/home-3d-card.js` cuando cambie la tarjeta (va por `?v=18`)
 - ✅ Tablet en la pared (Samsung Galaxy Tab, Android): usuario `tablet`, app de HA, `kiosk: tablet`, `fit: cover`,
   pantalla activa y app fijada (pasos en `ha/INSTALAR.md`)
 - ✅ Dispositivos de HA revisados (nov 2026): 24 TRADFRI (DIRIGERA por Matter), 6 mandos, Denon AVR-X1400H (salón),
@@ -71,6 +71,9 @@ Rama de trabajo: `claude/intelligent-hypatia-tapfw6` (`main` solo tiene el escan
   se medía, «resto sin medir» (Iberdrola − medido − fondo) en las barras. Las horas de días de hace más de 7 días se piden al
   mirarlos. Para probar dentro de HA sin publicar: servir una copia con los `customElements.define` renombrados e importarla
   en la pestaña (scratchpad `energia/servir_tarjeta.py`).
+- ✅ Tarjeta v0.13.1 (caldera bomba / quemador): `motor.quemador` (W) en `casa/aparatos.json` separa la bomba (~60 W, en
+  marcha casi siempre) del quemador (>85 W, ráfagas de ~2 min). Panel: «Circulando» / «Quemando», la barra es el % de quemador
+  y «N/día» los encendidos; la página de energía pone «bomba el X % · quemador el Y %, N encendidos al día».
 - ⏳ Siguiente: contador de toda la casa (Shelly EM o Datadis → `total_energy`); válvulas IKEA LILJEBAGGE (temperatura por habitación) cuando salgan en España.
 
 ## Cómo trabajar desde el escritorio

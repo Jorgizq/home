@@ -71,8 +71,8 @@
     {
       "id": "caldera", "nombre": "Caldera", "tipo": "caldera", "habitacion": "cocina",
       "potencia": ["sensor.caldera_potencia"], "umbral": 20, "info": "sensor.caldera_potencia",
-      "motor": { "umbral": 20 },
-      "nota": "Shelly Plug M «Caldera» (192.168.1.111, el medidor itinerante desde el 1 dic 2026): siempre encendido (initial_state on + auto_on 60 s); el interruptor está oculto en HA. `motor` = parte del tiempo con la bomba/quemador en marcha."
+      "motor": { "umbral": 20, "quemador": 85 },
+      "nota": "Shelly Plug M «Caldera» (192.168.1.111, el medidor itinerante desde el 1 dic 2026): siempre encendido (initial_state on + auto_on 60 s); el interruptor está oculto en HA. `motor` = parte del tiempo con la bomba en marcha (~60 W); `quemador` = por encima de 85 W (bomba + quemador, ~95 W, a ráfagas de 2 min)."
     },
     {
       "id": "luces_salon", "nombre": "Luces", "grupo": "Luces (25)", "tipo": "luces", "habitacion": "salon", "calculado": true,

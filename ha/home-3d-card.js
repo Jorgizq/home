@@ -36,7 +36,7 @@
  *   vacuum: vacuum.roborock   # el robot moviéndose por el diorama mientras limpia (Roborock; calibración en aparatos.json)
  * Tocar la pastilla del tiempo (abajo a la izquierda) prueba los efectos aunque no esté lloviendo.
  */
-const VERSION = '0.13.0';
+const VERSION = '0.13.1';
 
 // Tema claro: ¿de día? (sol por encima del horizonte), salvo que la configuración fuerce uno.
 const temaClaro = (config, el) => (config.theme === 'light' || ((config.theme || 'auto') === 'auto' && el > 0));
@@ -1539,16 +1539,21 @@ class Energia {
     return out.filter((x) => x.wh >= 20);  // un pico suelto (abrir la puerta, el piloto) no es un lavado
   }
 
-  // motor de la nevera: parte del tiempo en marcha en las últimas `horas`
+  // motor de la nevera (o bomba de la caldera): parte del tiempo en marcha en las últimas `horas`;
+  // con `motor.quemador` (W), además la parte con el quemador encendido y cuántas veces se enciende
   motor(a, horas = 24) {
-    const u = (a.motor && a.motor.umbral) || 20, desde = Date.now() - horas * HORA, v = this._curvaDe(a);
-    let on = 0, tot = 0;
+    const u = (a.motor && a.motor.umbral) || 20, q = a.motor && a.motor.quemador, desde = Date.now() - horas * HORA, v = this._curvaDe(a);
+    let on = 0, tot = 0, qOn = 0, arranques = 0, antes = false;
     for (let i = 0; i < v.length; i++) {
       const ini = Math.max(v[i].t, desde), fin = Math.min(i + 1 < v.length ? v[i + 1].t : Date.now(), Date.now());
       if (fin <= ini) continue;
       tot += fin - ini; if (v[i].w > u) on += fin - ini;
+      if (q) { const ya = v[i].w > q; if (ya) qOn += fin - ini; if (ya && !antes && tot > fin - ini) arranques++; antes = ya; }
     }
-    return tot >= HORA ? { parte: on / tot, horas: tot / HORA } : null;
+    if (tot < HORA) return null;
+    const r = { parte: on / tot, horas: tot / HORA };
+    if (q) { r.quemador = qOn / tot; r.arranques = Math.round((arranques / (tot / HORA)) * 24); }  // encendidos al día
+    return r;
   }
 
   // tramo de una vista: día (ref = las 0:00 de ese día) o mes (ref = el día 1); sin ref, el actual
@@ -1912,7 +1917,10 @@ class HomeEnergyCard extends HTMLElement {
       }
       if (a.motor) {
         const m = M.motor(a);
-        cy.push(`<div class="cy"><span>${pto}${a.nombre}</span><small>${m ? `${a.tipo === 'nevera' ? 'motor ' : ''}en marcha el <b>${Math.round(m.parte * 100)} %</b> del tiempo (${m.horas >= 23 ? '24 h' : `${Math.round(m.horas)} h`})` : 'aún sin datos del motor'}</small></div>`);
+        const hs = m && (m.horas >= 23 ? '24 h' : `${Math.round(m.horas)} h`);
+        cy.push(`<div class="cy"><span>${pto}${a.nombre}</span><small>${!m ? 'aún sin datos del motor'
+          : m.quemador != null ? `bomba el <b>${Math.round(m.parte * 100)} %</b> · quemador el <b>${Math.round(m.quemador * 100)} %</b>, ${m.arranques} encendidos al día (${hs})`
+            : `${a.tipo === 'nevera' ? 'motor ' : ''}en marcha el <b>${Math.round(m.parte * 100)} %</b> del tiempo (${hs})`}</small></div>`);
       }
     });
     if (C.base_w) {
@@ -2349,10 +2357,11 @@ class HomePanelCard extends HTMLElement {
         if (a.tipo === 'nevera') {
           estado = m && m.horas >= 6 && m.parte < 0.03 ? '¡Revisar!' : 'Normal'; clase = estado === 'Normal' ? '' : 'mal'; color = 'frio';
         } else color = 'calor';
-        barra = m ? m.parte : 0;
-        det = [a.tipo === 'nevera' ? '' : `${Aparatos.vatios(w)} W`, m ? `${a.tipo === 'nevera' ? 'motor' : 'en marcha'} ${Math.round(m.parte * 100)} %` : '',
+        barra = m ? (m.quemador ?? m.parte) : 0;
+        det = [a.tipo === 'nevera' ? '' : `${Aparatos.vatios(w)} W`,
+          !m ? '' : m.quemador != null ? `quemador ${Math.round(m.quemador * 100)} % · ${m.arranques}/día` : `${a.tipo === 'nevera' ? 'motor' : 'en marcha'} ${Math.round(m.parte * 100)} %`,
           kwh != null ? `hoy ${Energia.kwh(kwh)}` : ''].filter(Boolean).join(' · ') || '—';
-        if (a.tipo !== 'nevera') estado = on ? 'En marcha' : 'En reposo';
+        if (a.tipo !== 'nevera') estado = a.motor.quemador && w > a.motor.quemador ? 'Quemando' : on ? (a.motor.quemador ? 'Circulando' : 'En marcha') : 'En reposo';
       }
       return `<div class="ap" data-acc="info" data-e="${esc(a.info || (a.potencia || [])[0] || '')}"><div class="n">${ic} ${esc(a.nombre)}</div>
         <div class="e ${clase}">${estado}</div><div class="barra"><i class="${color}" style="width:${Math.round(barra * 100)}%"></i></div><div class="d">${det}</div></div>`;
